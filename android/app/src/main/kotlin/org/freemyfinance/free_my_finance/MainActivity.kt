@@ -32,7 +32,17 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private fun requestHighRefreshRate() {
-        val highest = display?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 60f
+        val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay
+        }
+        val highest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            activeDisplay?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 60f
+        } else {
+            60f
+        }
         window.attributes = window.attributes.apply { preferredRefreshRate = minOf(144f, highest) }
     }
 
@@ -81,57 +91,77 @@ class MainActivity : FlutterFragmentActivity() {
                     "open" -> {
                         val id = call.argument<Number>("id")?.toLong()
                             ?: throw IllegalArgumentException("Missing download ID")
-                        manager.query(DownloadManager.Query().setFilterById(id)).use { cursor ->
-                            if (!cursor.moveToFirst() ||
-                                cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) != DownloadManager.STATUS_SUCCESSFUL) {
-                                throw IllegalArgumentException("Download incomplete")
+                        Thread {
+                            try {
+                                manager.query(DownloadManager.Query().setFilterById(id)).use { cursor ->
+                                    if (!cursor.moveToFirst() ||
+                                        cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) != DownloadManager.STATUS_SUCCESSFUL) {
+                                        throw IllegalArgumentException("Download incomplete")
+                                    }
+                                    val localUriText = cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI))
+                                        ?: throw IllegalArgumentException("Download path missing")
+                                    val localUri = Uri.parse(localUriText)
+                                    val file = File(localUri.path ?: throw IllegalArgumentException("Download path missing")).canonicalFile
+                                    val directory = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.canonicalFile
+                                        ?: throw IllegalArgumentException("Download directory missing")
+                                    if (!file.path.startsWith(directory.path + File.separator) || file.length() < 1048576) {
+                                        throw SecurityException("Downloaded APK is invalid")
+                                    }
+                                    val magic = ByteArray(4)
+                                    if (file.inputStream().use { it.read(magic) } != 4 ||
+                                        !magic.contentEquals(byteArrayOf(0x50, 0x4b, 0x03, 0x04))) {
+                                        throw SecurityException("Downloaded file is not an APK")
+                                    }
+                                    @Suppress("DEPRECATION")
+                                    val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES
+                                        else PackageManager.GET_SIGNATURES
+                                    @Suppress("DEPRECATION")
+                                    val archive = packageManager.getPackageArchiveInfo(file.path, flags)
+                                        ?: throw SecurityException("APK package unreadable")
+                                    @Suppress("DEPRECATION")
+                                    val installed = packageManager.getPackageInfo(packageName, flags)
+                                    if (archive.packageName != packageName) throw SecurityException("APK package mismatch")
+                                    @Suppress("DEPRECATION")
+                                    val newSigners = if (Build.VERSION.SDK_INT >= 28) archive.signingInfo?.apkContentsSigners
+                                        else archive.signatures
+                                    @Suppress("DEPRECATION")
+                                    val currentSigners = if (Build.VERSION.SDK_INT >= 28) installed.signingInfo?.apkContentsSigners
+                                        else installed.signatures
+                                    if (newSigners.isNullOrEmpty() || currentSigners.isNullOrEmpty() ||
+                                        newSigners.size != currentSigners.size ||
+                                        newSigners.any { candidate -> currentSigners.none { it.toByteArray().contentEquals(candidate.toByteArray()) } }) {
+                                        throw SecurityException("APK signing certificate mismatch")
+                                    }
+                                    @Suppress("DEPRECATION")
+                                    val newCode = if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode else archive.versionCode.toLong()
+                                    @Suppress("DEPRECATION")
+                                    val currentCode = if (Build.VERSION.SDK_INT >= 28) installed.longVersionCode else installed.versionCode.toLong()
+                                    if (newCode <= currentCode) throw SecurityException("APK version is not newer")
+                                }
+                                val uri = manager.getUriForDownloadedFile(id)
+                                    ?: throw IllegalArgumentException("Download incomplete")
+                                runOnUiThread {
+                                    try {
+                                        val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                                            data = uri
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        startActivity(intent)
+                                        result.success(null)
+                                    } catch (error: Exception) {
+                                        result.error("UPDATE_DOWNLOAD_ERROR", error.message ?: "Unable to open installer", null)
+                                    }
+                                }
+                            } catch (error: SecurityException) {
+                                runOnUiThread {
+                                    result.error("UPDATE_VERIFY_ERROR", error.message ?: "APK verification failed", null)
+                                }
+                            } catch (error: Exception) {
+                                runOnUiThread {
+                                    result.error("UPDATE_DOWNLOAD_ERROR", error.message ?: "Unable to download update", null)
+                                }
                             }
-                            val localUri = Uri.parse(cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI)))
-                            val file = File(localUri.path ?: throw IllegalArgumentException("Download path missing")).canonicalFile
-                            val directory = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.canonicalFile
-                                ?: throw IllegalArgumentException("Download directory missing")
-                            if (!file.path.startsWith(directory.path + File.separator) || file.length() < 1048576) {
-                                throw IllegalArgumentException("Downloaded APK is invalid")
-                            }
-                            val magic = ByteArray(4)
-                            if (file.inputStream().use { it.read(magic) } != 4 ||
-                                !magic.contentEquals(byteArrayOf(0x50, 0x4b, 0x03, 0x04))) {
-                                throw IllegalArgumentException("Downloaded file is not an APK")
-                            }
-                            @Suppress("DEPRECATION")
-                            val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES
-                                else PackageManager.GET_SIGNATURES
-                            @Suppress("DEPRECATION")
-                            val archive = packageManager.getPackageArchiveInfo(file.path, flags)
-                                ?: throw IllegalArgumentException("APK package unreadable")
-                            @Suppress("DEPRECATION")
-                            val installed = packageManager.getPackageInfo(packageName, flags)
-                            if (archive.packageName != packageName) throw IllegalArgumentException("APK package mismatch")
-                            @Suppress("DEPRECATION")
-                            val newSigners = if (Build.VERSION.SDK_INT >= 28) archive.signingInfo?.apkContentsSigners
-                                else archive.signatures
-                            @Suppress("DEPRECATION")
-                            val currentSigners = if (Build.VERSION.SDK_INT >= 28) installed.signingInfo?.apkContentsSigners
-                                else installed.signatures
-                            if (newSigners.isNullOrEmpty() || currentSigners.isNullOrEmpty() ||
-                                newSigners.size != currentSigners.size ||
-                                newSigners.any { candidate -> currentSigners.none { it.toByteArray().contentEquals(candidate.toByteArray()) } }) {
-                                throw IllegalArgumentException("APK signing certificate mismatch")
-                            }
-                            @Suppress("DEPRECATION")
-                            val newCode = if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode else archive.versionCode.toLong()
-                            @Suppress("DEPRECATION")
-                            val currentCode = if (Build.VERSION.SDK_INT >= 28) installed.longVersionCode else installed.versionCode.toLong()
-                            if (newCode <= currentCode) throw IllegalArgumentException("APK version is not newer")
-                        }
-                        val uri = manager.getUriForDownloadedFile(id)
-                            ?: throw IllegalArgumentException("Download incomplete")
-                        val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
-                            data = uri
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        startActivity(intent)
-                        result.success(null)
+                        }.start()
                     }
                     else -> result.notImplemented()
                 }

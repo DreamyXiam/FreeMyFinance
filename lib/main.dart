@@ -86,6 +86,7 @@ class FinanceApp extends StatefulWidget {
 
 class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
   final lock = LockController();
+  bool _unlockedOnce = false;
   @override
   void initState() {
     super.initState();
@@ -102,12 +103,41 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused ||
+    if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       lock.lock();
     }
   }
+
+  Widget _lockOverlay(BuildContext context) => Scaffold(
+    body: Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.lock_outline, size: 48, color: teal),
+          const SizedBox(height: 16),
+          const Text(
+            'FreeMyFinance 已锁定',
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 12),
+          FilledButton(
+            onPressed: lock.authenticating
+                ? null
+                : () async {
+                    final ok = await lock.unlock();
+                    if (!ok && context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('身份验证未通过')),
+                      );
+                    }
+                  },
+            child: const Text('验证身份并解锁'),
+          ),
+        ],
+      ),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) => LockScope(
@@ -123,6 +153,23 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
         GlobalCupertinoLocalizations.delegate,
       ],
       theme: beTheme(),
+      builder: (context, child) => AnimatedBuilder(
+        animation: lock,
+        builder: (context, _) {
+          if (lock.ready && lock.error == null && !lock.locked) {
+            _unlockedOnce = true;
+          }
+          if (!_unlockedOnce || !lock.locked || !lock.ready || lock.error != null) {
+            return child ?? const SizedBox.shrink();
+          }
+          return Stack(
+            children: [
+              Offstage(offstage: true, child: child ?? const SizedBox.shrink()),
+              _lockOverlay(context),
+            ],
+          );
+        },
+      ),
       home: AnimatedBuilder(
         animation: lock,
         builder: (context, _) {
@@ -147,40 +194,10 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
               ),
             );
           }
-          if (lock.locked) {
-            return Scaffold(
-              body: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.lock_outline, size: 48, color: teal),
-                    const SizedBox(height: 16),
-                    const Text(
-                      'FreeMyFinance 已锁定',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    FilledButton(
-                      onPressed: lock.authenticating
-                          ? null
-                          : () async {
-                              final ok = await lock.unlock();
-                              if (!ok && context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(content: Text('身份验证未通过')),
-                                );
-                              }
-                            },
-                      child: const Text('验证身份并解锁'),
-                    ),
-                  ],
-                ),
-              ),
-            );
+          if (lock.locked && !_unlockedOnce) {
+            return _lockOverlay(context);
           }
+          _unlockedOnce = true;
           return const LoadLedger();
         },
       ),
@@ -196,6 +213,8 @@ class LockScope extends InheritedNotifier<LockController> {
   }) : super(notifier: controller);
   static LockController of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<LockScope>()!.notifier!;
+  static LockController? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<LockScope>()?.notifier;
 }
 
 class LoadLedger extends StatefulWidget {
@@ -256,10 +275,31 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     super.initState();
     ledger.addListener(_update);
     WidgetsBinding.instance.addObserver(this);
+    _loadBalanceVisibility();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _generateDueBills();
       _checkForUpdates();
     });
+  }
+
+  Future<void> _loadBalanceVisibility() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final stored = prefs.getBool('show_account_balances');
+      if (stored != null && mounted && stored != _showAccountBalances) {
+        setState(() => _showAccountBalances = stored);
+      }
+    } catch (_) {
+      // Keep default visibility if preferences are unavailable.
+    }
+  }
+
+  void _toggleBalanceVisibility() {
+    final next = !_showAccountBalances;
+    setState(() => _showAccountBalances = next);
+    SharedPreferences.getInstance()
+        .then((prefs) => prefs.setBool('show_account_balances', next))
+        .catchError((_) => false);
   }
 
   Future<void> _checkForUpdates() async {
@@ -520,7 +560,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Future<void> importBackup() async {
     try {
-      final file = await FilePicker.pickFile();
+      final lock = LockScope.maybeOf(context);
+      final file = lock == null
+          ? await FilePicker.pickFile()
+          : await lock.runWithoutLocking(() => FilePicker.pickFile());
       if (file == null || !mounted) return;
       if ((await file.length() ?? 0) > 10 * 1024 * 1024) {
         throw const FormatException('备份文件超过 10 MB');
@@ -791,9 +834,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   onCurrencyChanged: (value) =>
                       setState(() => displayCurrency = value),
                   showBalance: _showAccountBalances,
-                  onToggleBalance: () => setState(
-                    () => _showAccountBalances = !_showAccountBalances,
-                  ),
+                  onToggleBalance: _toggleBalanceVisibility,
                   estimate:
                       !ledger.accounts.any(
                         (a) => a.currency != 'CNY' && a.includeInNetWorth,
@@ -1041,10 +1082,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           IconButton.filledTonal(
-                            onPressed: () => setState(
-                              () =>
-                                  _showAccountBalances = !_showAccountBalances,
-                            ),
+                            onPressed: _toggleBalanceVisibility,
                             tooltip: _showAccountBalances ? '隐藏账户余额' : '显示账户余额',
                             icon: Icon(
                               _showAccountBalances
@@ -1056,7 +1094,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           IconButton.filledTonal(
                             onPressed: () => Navigator.of(context).push(
                               MaterialPageRoute<void>(
-                                builder: (_) => WalletPage(ledger: ledger),
+                                builder: (_) => WalletPage(
+                                  ledger: ledger,
+                                  showBalance: _showAccountBalances,
+                                ),
                               ),
                             ),
                             tooltip: '打开卡包',

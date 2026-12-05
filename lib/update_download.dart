@@ -115,6 +115,13 @@ class _UpdatePromptState extends State<UpdatePrompt> {
   Future<void> install() async {
     try {
       await downloader.open(id!);
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      if (e.code == 'UPDATE_VERIFY_ERROR') {
+        setState(() => error = '安装包校验未通过，已阻止安装，请重新下载或切换 GitHub 源');
+      } else {
+        setState(() => error = '无法打开安装器，请从系统下载通知打开 APK');
+      }
     } catch (_) {
       if (mounted) setState(() => error = '无法打开安装器，请从系统下载通知打开 APK');
     }

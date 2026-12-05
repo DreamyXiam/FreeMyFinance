@@ -61,10 +61,19 @@ class CardArtworkCache {
     File? cached;
     await for (final entry in directory.list()) {
       if (entry is! File || !entry.path.endsWith('.img')) continue;
-      final modified = (await entry.stat()).modified;
+      DateTime modified;
+      try {
+        modified = (await entry.stat()).modified;
+      } on FileSystemException {
+        continue;
+      }
       final age = _now().difference(modified);
-      if (age.isNegative || age >= lifetime) {
-        await entry.delete();
+      if (age < const Duration(minutes: -5) || age >= lifetime) {
+        try {
+          await entry.delete();
+        } on FileSystemException {
+          // Ignore concurrent cleanup from parallel artwork loads.
+        }
       } else if (entry.uri.pathSegments.last.startsWith('$key-')) {
         cached = entry;
       }
@@ -78,12 +87,12 @@ class CardArtworkCache {
         !(response.headers['content-type'] ?? '').toLowerCase().startsWith(
           'image/',
         )) {
+      await response.stream.listen((_) {}).cancel();
       return null;
     }
     final bytes = BytesBuilder(copy: false);
-    await for (final chunk in response.stream.timeout(
-      const Duration(seconds: 12),
-    )) {
+    final iterator = response.stream.timeout(const Duration(seconds: 12));
+    await for (final chunk in iterator) {
       if (bytes.length + chunk.length > _maximumBytes) return null;
       bytes.add(chunk);
     }

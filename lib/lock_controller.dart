@@ -7,6 +7,7 @@ typedef AuthCheck = Future<bool> Function();
 class LockController extends ChangeNotifier {
   final AuthCheck authenticate;
   bool enabled = false, locked = true, ready = false, authenticating = false;
+  int _lockSuspended = 0;
   String? error;
   LockController({AuthCheck? authenticate})
     : authenticate =
@@ -65,8 +66,17 @@ class LockController extends ChangeNotifier {
     return true;
   }
 
+  Future<T> runWithoutLocking<T>(Future<T> Function() action) async {
+    _lockSuspended++;
+    try {
+      return await action();
+    } finally {
+      _lockSuspended--;
+    }
+  }
+
   void lock() {
-    if (enabled && !authenticating) {
+    if (enabled && !authenticating && _lockSuspended == 0) {
       locked = true;
       notifyListeners();
     }

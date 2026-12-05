@@ -43,7 +43,8 @@ List<Color> _palette(String kind) => switch (kind) {
 
 class WalletPage extends StatefulWidget {
   final Ledger ledger;
-  const WalletPage({super.key, required this.ledger});
+  final bool showBalance;
+  const WalletPage({super.key, required this.ledger, this.showBalance = true});
   @override
   State<WalletPage> createState() => _WalletPageState();
 }
@@ -107,6 +108,7 @@ class _WalletPageState extends State<WalletPage>
       child: WalletCard(
         account: account,
         balance: widget.ledger.balance(account.id),
+        showBalance: widget.showBalance,
       ),
     ),
   );
@@ -150,7 +152,9 @@ class _WalletPageState extends State<WalletPage>
                 contentPadding: EdgeInsets.zero,
                 title: const Text('账户余额'),
                 trailing: Text(
-                  '${_symbol(account.currency)} ${_money(widget.ledger.balance(account.id))}',
+                  widget.showBalance
+                      ? '${_symbol(account.currency)} ${_money(widget.ledger.balance(account.id))}'
+                      : '****',
                   style: const TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
@@ -418,17 +422,21 @@ class WalletCard extends StatelessWidget {
   final Account account;
   final int balance;
   final bool cacheArtwork;
+  final bool showBalance;
   const WalletCard({
     super.key,
     required this.account,
     required this.balance,
     this.cacheArtwork = true,
+    this.showBalance = true,
   });
   @override
   Widget build(BuildContext context) {
+    final balanceText = showBalance
+        ? '${_symbol(account.currency)} ${_money(balance)}'
+        : '****';
     return Semantics(
-      label:
-          '${account.name}，余额 ${_symbol(account.currency)} ${_money(balance)}',
+      label: '${account.name}，余额 ${showBalance ? balanceText : '已隐藏'}',
       child: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(20),
@@ -570,7 +578,7 @@ class WalletCard extends StatelessWidget {
                             fit: BoxFit.scaleDown,
                             alignment: Alignment.centerLeft,
                             child: Text(
-                              '${_symbol(account.currency)} ${_money(balance)}',
+                              balanceText,
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 28,

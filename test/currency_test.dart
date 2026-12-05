@@ -48,4 +48,28 @@ void main() {
       expect(clone.balance('b'), 100);
     },
   );
+
+  test('cannot change account currency when recurring rules exist', () async {
+    SharedPreferences.setMockInitialValues({});
+    final l = await Ledger.load();
+    await l.addAccount(Account(id: 'r1', name: '定投卡', openingCents: 0));
+    await l.addRecurring(
+      Recurring(
+        id: 'rule1',
+        accountId: 'r1',
+        cents: 5000,
+        income: false,
+        category: '住房',
+        note: '',
+        day: 1,
+        nextDate: DateTime(2026, 12, 1),
+      ),
+    );
+    await expectLater(
+      l.updateAccount(
+        Account(id: 'r1', name: '定投卡', openingCents: 0, currency: 'USD'),
+      ),
+      throwsStateError,
+    );
+  });
 }

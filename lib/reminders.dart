@@ -18,6 +18,18 @@ tz.TZDateTime nextDailyReminder(tz.TZDateTime now, int minuteOfDay) {
   return next;
 }
 
+tz.Location resolveTimeZoneLocation(String identifier, {DateTime? now}) {
+  try {
+    return tz.getLocation(identifier);
+  } on tz.LocationNotFoundException {
+    final targetOffset = (now ?? DateTime.now()).timeZoneOffset;
+    for (final location in tz.timeZoneDatabase.locations.values) {
+      if (location.currentTimeZone.offset == targetOffset) return location;
+    }
+    return tz.UTC;
+  }
+}
+
 class ReminderService {
   final _plugin = FlutterLocalNotificationsPlugin();
   Future<void> _init() async {
@@ -26,7 +38,7 @@ class ReminderService {
     }
     tzdata.initializeTimeZones();
     final info = await FlutterTimezone.getLocalTimezone();
-    tz.setLocalLocation(tz.getLocation(info.identifier));
+    tz.setLocalLocation(resolveTimeZoneLocation(info.identifier));
     await _plugin.initialize(
       settings: const InitializationSettings(
         android: AndroidInitializationSettings('ic_notification'),

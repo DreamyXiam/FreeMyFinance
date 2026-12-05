@@ -14,4 +14,10 @@ void main() {
     final before = tz.TZDateTime(loc, 2026, 3, 7, 19);
     expect(nextDailyReminder(before, 1200).day, 7);
   });
+
+  test('unknown timezone identifier falls back without throwing', () {
+    db.initializeTimeZones();
+    final loc = resolveTimeZoneLocation('Asia/Beijing');
+    expect(loc.name, isNotEmpty);
+  });
 }

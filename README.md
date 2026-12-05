@@ -36,7 +36,7 @@ flutter run
 
 ## 状态
 
-Android 1.0.2 已发布；1.0.3 APK 已构建并签名，待发布。[下载最新 Android APK](https://github.com/DreamyXiam/FreeMyFinance/releases/latest)。iOS 仍需在 macOS 上构建验证。账户余额由初始余额和手工录入的账目计算，不连接银行，也不会自动同步交易。
+Android 1.0.3 已发布；当前 `main` 分支包含后续修复与卡面 30 天本地缓存，待发布下一版本。[下载最新 Android APK](https://github.com/DreamyXiam/FreeMyFinance/releases/latest)。iOS 仍需在 macOS 上构建验证。账户余额由初始余额和手工录入的账目计算，不连接银行，也不会自动同步交易。
 
 ## 许可证
 

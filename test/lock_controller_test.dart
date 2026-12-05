@@ -25,4 +25,17 @@ void main() {
     await fresh.initialize();
     expect(fresh.enabled, isFalse);
   });
+
+  test('runWithoutLocking suspends locking during external picker flows', () async {
+    SharedPreferences.setMockInitialValues({});
+    final l = LockController(authenticate: () async => true);
+    await l.initialize();
+    await l.setEnabled(true);
+    await l.runWithoutLocking(() async {
+      l.lock();
+      expect(l.locked, isFalse);
+    });
+    l.lock();
+    expect(l.locked, isTrue);
+  });
 }

@@ -178,7 +178,15 @@ class _AccountIconSheetState extends State<_AccountIconSheet> {
     try {
       final file = await FilePicker.pickFile(type: FileType.image);
       if (file == null) return;
+      if ((await file.length() ?? 0) > 10 * 1024 * 1024) {
+        message('图片超过 10 MB，请换一张较小的图片');
+        return;
+      }
       final bytes = await file.readAsBytes();
+      if (bytes.length > 10 * 1024 * 1024) {
+        message('图片超过 10 MB，请换一张较小的图片');
+        return;
+      }
       final icon = await encodeAccountIcon(bytes);
       if (mounted) Navigator.pop(context, icon);
     } catch (_) {

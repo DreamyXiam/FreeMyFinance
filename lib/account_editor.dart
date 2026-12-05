@@ -194,7 +194,8 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
       ['stock', 'fund', 'metals', 'crypto'].contains(widget.kind);
   bool get _currencyLocked =>
       widget.account != null &&
-      widget.ledger.entries.any((e) => e.accountId == widget.account!.id);
+      (widget.ledger.entries.any((e) => e.accountId == widget.account!.id) ||
+          widget.ledger.recurring.any((r) => r.accountId == widget.account!.id));
   @override
   void initState() {
     super.initState();

@@ -80,4 +80,44 @@ void main() {
       expect(await cache.get('http://aircards.org/a.png'), isNull);
     },
   );
+
+  test(
+    'tolerates slight negative clock skew and concurrent expired cleanup',
+    () async {
+      final directory = await Directory('build/test_card_artwork_skew')
+          .create(recursive: true);
+      addTearDown(() => directory.delete(recursive: true));
+      var now = DateTime.utc(2026, 6, 1, 12, 0, 0);
+      var downloads = 0;
+      final cache = CardArtworkCache(
+        directory: () async => directory,
+        now: () => now,
+        client: MockClient((_) async {
+          downloads++;
+          return http.Response.bytes(
+            [0x89, 0x50, 0x4e, 0x47, downloads],
+            200,
+            headers: {'content-type': 'image/png'},
+          );
+        }),
+      );
+      final stale = File('${directory.path}${Platform.pathSeparator}old-1.img');
+      await stale.writeAsBytes([1, 2, 3, 4]);
+      await stale.setLastModified(now.subtract(const Duration(days: 31)));
+
+      final results = await Future.wait([
+        cache.get('https://aircards.org/one.png'),
+        cache.get('https://aircards.org/two.png'),
+      ]);
+      expect(results[0], isNotNull);
+      expect(results[1], isNotNull);
+      expect(await stale.exists(), isFalse);
+
+      // Clock moves back by 10 seconds: cached file must not be discarded.
+      now = now.subtract(const Duration(seconds: 10));
+      final cachedAgain = await cache.get('https://aircards.org/one.png');
+      expect(cachedAgain?.path, results[0]?.path);
+      expect(downloads, 2);
+    },
+  );
 }

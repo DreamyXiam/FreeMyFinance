@@ -1109,8 +1109,9 @@ class Ledger extends ChangeNotifier {
     if (!accounts.any((x) => x.id == a.id)) throw StateError('账户不存在');
     if (!Account.supportedCurrencies.contains(a.currency) ||
         (accounts.firstWhere((x) => x.id == a.id).currency != a.currency &&
-            entries.any((e) => e.accountId == a.id))) {
-      throw StateError('有关联账单的账户不能更改币种');
+            (entries.any((e) => e.accountId == a.id) ||
+                recurring.any((r) => r.accountId == a.id)))) {
+      throw StateError('有关联账单或周期规则的账户不能更改币种');
     }
     await _commit(
       [
