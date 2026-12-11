@@ -58,95 +58,98 @@ class AccountTypePicker extends StatelessWidget {
   final Ledger ledger;
   const AccountTypePicker({super.key, required this.ledger});
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('选择账户分类')),
-    body: ListView(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
-      children: [
-        const Text(
-          '选择最适合的类型',
-          style: TextStyle(
-            fontWeight: FontWeight.w800,
-            fontSize: 24,
-            color: beInk,
+  Widget build(BuildContext context) {
+    final c = BeColors.of(context);
+    return Scaffold(
+      appBar: AppBar(title: const Text('选择账户分类')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+        children: [
+          Text(
+            '选择最适合的类型',
+            style: TextStyle(
+              fontWeight: FontWeight.w800,
+              fontSize: 24,
+              color: c.ink,
+            ),
           ),
-        ),
-        const SizedBox(height: 6),
-        const Text('用于整理账户，之后可以查看余额和账单。', style: TextStyle(color: beMuted)),
-        const SizedBox(height: 20),
-        ...Account.kindLabels.entries.map(
-          (e) => Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Material(
-              color: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
-                side: const BorderSide(color: beBorder),
-              ),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(20),
-                onTap: () async {
-                  final saved = await Navigator.of(context).push<bool>(
-                    MaterialPageRoute(
-                      builder: (_) =>
-                          AccountEditorPage(ledger: ledger, kind: e.key),
+          const SizedBox(height: 6),
+          Text('用于整理账户，之后可以查看余额和账单。', style: TextStyle(color: c.muted)),
+          const SizedBox(height: 20),
+          ...Account.kindLabels.entries.map(
+            (e) => Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Material(
+                color: c.card,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20),
+                  side: BorderSide(color: c.border),
+                ),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(20),
+                  onTap: () async {
+                    final saved = await Navigator.of(context).push<bool>(
+                      MaterialPageRoute(
+                        builder: (_) =>
+                            AccountEditorPage(ledger: ledger, kind: e.key),
+                      ),
+                    );
+                    if (saved == true && context.mounted) {
+                      Navigator.pop(context, true);
+                    }
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 14,
                     ),
-                  );
-                  if (saved == true && context.mounted) {
-                    Navigator.pop(context, true);
-                  }
-                },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 14,
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 48,
-                        height: 48,
-                        decoration: BoxDecoration(
-                          color: const Color(0xffeaf4ff),
-                          borderRadius: BorderRadius.circular(15),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 48,
+                          height: 48,
+                          decoration: BoxDecoration(
+                            color: c.accentSoft,
+                            borderRadius: BorderRadius.circular(15),
+                          ),
+                          child: Icon(_icons[e.key], color: c.accent),
                         ),
-                        child: Icon(_icons[e.key], color: beBlue),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              e.value,
-                              style: const TextStyle(
-                                color: beInk,
-                                fontWeight: FontWeight.w800,
-                                fontSize: 16,
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                e.value,
+                                style: TextStyle(
+                                  color: c.ink,
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 16,
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              _descriptions[e.key]!,
-                              style: const TextStyle(
-                                color: beMuted,
-                                fontSize: 12,
+                              const SizedBox(height: 3),
+                              Text(
+                                _descriptions[e.key]!,
+                                style: TextStyle(
+                                  color: c.muted,
+                                  fontSize: 12,
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                      const Icon(Icons.chevron_right_rounded, color: beMuted),
-                    ],
+                        Icon(Icons.chevron_right_rounded, color: c.muted),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
           ),
-        ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 }
 
 class AccountEditorPage extends StatefulWidget {
@@ -371,37 +374,40 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
     }
   }
 
-  Widget _section(String title, List<Widget> children) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(4, 20, 4, 9),
-        child: Text(
-          title,
-          style: const TextStyle(
-            color: beMuted,
-            fontSize: 13,
-            fontWeight: FontWeight.w700,
+  Widget _section(String title, List<Widget> children) {
+    final c = BeColors.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 20, 4, 9),
+          child: Text(
+            title,
+            style: TextStyle(
+              color: c.muted,
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+            ),
           ),
         ),
-      ),
-      Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: beBorder),
-        ),
-        child: Material(
-          color: Colors.transparent,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: children,
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: c.card,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: c.border),
+          ),
+          child: Material(
+            color: Colors.transparent,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children,
+            ),
           ),
         ),
-      ),
-    ],
-  );
+      ],
+    );
+  }
   Widget _dayField(String title, int? current, ValueChanged<int?> onChanged) =>
       DropdownButtonFormField<int>(
         key: ValueKey('$title-$current'),

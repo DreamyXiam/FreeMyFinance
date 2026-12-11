@@ -168,8 +168,8 @@ class _MonthlyOverviewState extends State<MonthlyOverview> {
                             color: today
                                 ? Colors.white
                                 : current
-                                ? beInk
-                                : beMuted.withValues(alpha: 0.45),
+                                ? BeColors.of(context).ink
+                                : BeColors.of(context).muted.withValues(alpha: 0.45),
                             fontWeight: today
                                 ? FontWeight.w800
                                 : FontWeight.w600,

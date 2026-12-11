@@ -94,7 +94,9 @@ class _CategorySwipeTileState extends State<CategorySwipeTile> {
                     : const Duration(milliseconds: 180),
                 curve: Curves.easeOutCubic,
                 transform: Matrix4.translationValues(offset, 0, 0),
-                decoration: const BoxDecoration(color: Colors.white),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surface,
+                ),
                 child: ListTile(
                   title: Text(widget.name),
                   trailing: IconButton(

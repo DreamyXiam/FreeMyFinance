@@ -202,7 +202,7 @@ class _AccountIconSheetState extends State<_AccountIconSheet> {
   ) => Padding(
     padding: const EdgeInsets.only(top: 10),
     child: Material(
-      color: Colors.white,
+      color: Theme.of(context).colorScheme.surface,
       borderRadius: BorderRadius.circular(18),
       child: ListTile(
         contentPadding: const EdgeInsets.symmetric(

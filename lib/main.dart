@@ -30,6 +30,9 @@ import 'lock_controller.dart';
 import 'update_checker.dart';
 import 'update_download.dart';
 import 'update_settings_page.dart';
+import 'auto_capture.dart';
+import 'auto_capture_page.dart';
+import 'theme_controller.dart';
 
 const navy = beInk, teal = beBlue, canvas = beBackground, ink = beInk;
 String currencySymbol(String code) => switch (code) {
@@ -86,18 +89,21 @@ class FinanceApp extends StatefulWidget {
 
 class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
   final lock = LockController();
+  final themeController = ThemeController();
   bool _unlockedOnce = false;
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     lock.initialize();
+    themeController.initialize();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     lock.dispose();
+    themeController.dispose();
     super.dispose();
   }
 
@@ -140,66 +146,80 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
   );
 
   @override
-  Widget build(BuildContext context) => LockScope(
-    controller: lock,
-    child: MaterialApp(
-      debugShowCheckedModeBanner: false,
-      title: 'FreeMyFinance',
-      locale: const Locale('zh', 'CN'),
-      supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
-      localizationsDelegates: const [
-        GlobalMaterialLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-      ],
-      theme: beTheme(),
-      builder: (context, child) => AnimatedBuilder(
-        animation: lock,
-        builder: (context, _) {
-          if (lock.ready && lock.error == null && !lock.locked) {
-            _unlockedOnce = true;
-          }
-          if (!_unlockedOnce || !lock.locked || !lock.ready || lock.error != null) {
-            return child ?? const SizedBox.shrink();
-          }
-          return Stack(
-            children: [
-              Offstage(offstage: true, child: child ?? const SizedBox.shrink()),
-              _lockOverlay(context),
-            ],
-          );
-        },
-      ),
-      home: AnimatedBuilder(
-        animation: lock,
-        builder: (context, _) {
-          if (!lock.ready) {
-            return const Scaffold(
-              body: Center(child: CircularProgressIndicator()),
-            );
-          }
-          if (lock.error != null) {
-            return Scaffold(
-              body: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(lock.error!),
-                    TextButton(
-                      onPressed: lock.initialize,
-                      child: const Text('重试'),
+  Widget build(BuildContext context) => ThemeScope(
+    controller: themeController,
+    child: LockScope(
+      controller: lock,
+      child: AnimatedBuilder(
+        animation: themeController,
+        builder: (context, _) => MaterialApp(
+          debugShowCheckedModeBanner: false,
+          title: 'FreeMyFinance',
+          locale: const Locale('zh', 'CN'),
+          supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
+          localizationsDelegates: const [
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          theme: beTheme(),
+          darkTheme: beDarkTheme(),
+          themeMode: themeController.mode,
+          builder: (context, child) => AnimatedBuilder(
+            animation: lock,
+            builder: (context, _) {
+              if (lock.ready && lock.error == null && !lock.locked) {
+                _unlockedOnce = true;
+              }
+              if (!_unlockedOnce ||
+                  !lock.locked ||
+                  !lock.ready ||
+                  lock.error != null) {
+                return child ?? const SizedBox.shrink();
+              }
+              return Stack(
+                children: [
+                  Offstage(
+                    offstage: true,
+                    child: child ?? const SizedBox.shrink(),
+                  ),
+                  _lockOverlay(context),
+                ],
+              );
+            },
+          ),
+          home: AnimatedBuilder(
+            animation: lock,
+            builder: (context, _) {
+              if (!lock.ready) {
+                return const Scaffold(
+                  body: Center(child: CircularProgressIndicator()),
+                );
+              }
+              if (lock.error != null) {
+                return Scaffold(
+                  body: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(lock.error!),
+                        TextButton(
+                          onPressed: lock.initialize,
+                          child: const Text('重试'),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-              ),
-            );
-          }
-          if (lock.locked && !_unlockedOnce) {
-            return _lockOverlay(context);
-          }
-          _unlockedOnce = true;
-          return const LoadLedger();
-        },
+                  ),
+                );
+              }
+              if (lock.locked && !_unlockedOnce) {
+                return _lockOverlay(context);
+              }
+              _unlockedOnce = true;
+              return const LoadLedger();
+            },
+          ),
+        ),
       ),
     ),
   );
@@ -261,6 +281,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final visitedTabs = <int>{0};
   bool _generating = false;
   bool _showAccountBalances = true;
+  int _pendingCaptures = 0;
   String search = '',
       accountFilter = '',
       categoryFilter = '',
@@ -279,7 +300,21 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _generateDueBills();
       _checkForUpdates();
+      _refreshPendingCaptures();
     });
+  }
+
+  Future<void> _refreshPendingCaptures() async {
+    final bridge = AutoCaptureBridge();
+    if (!bridge.isSupported) return;
+    try {
+      final items = await bridge.getPendingPayments();
+      if (mounted && items.length != _pendingCaptures) {
+        setState(() => _pendingCaptures = items.length);
+      }
+    } catch (_) {
+      // Auto capture is optional.
+    }
   }
 
   Future<void> _loadBalanceVisibility() async {
@@ -340,7 +375,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _generateDueBills();
+    if (state == AppLifecycleState.resumed) {
+      _generateDueBills();
+      _refreshPendingCaptures();
+    }
   }
 
   @override
@@ -636,6 +674,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           builder: (_) => StorageSecurityPage(ledger: ledger),
         ),
       );
+    } else if (value == 'theme') {
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) =>
+              ThemeSettingsPage(controller: ThemeScope.of(context)),
+        ),
+      );
     } else if (value == 'lock') {
       Navigator.of(context).push(
         MaterialPageRoute<void>(
@@ -649,6 +694,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       Navigator.of(context).push(
         MaterialPageRoute<void>(builder: (_) => CategoriesPage(ledger: ledger)),
       );
+    } else if (value == 'auto-capture') {
+      Navigator.of(context)
+          .push(
+            MaterialPageRoute<void>(
+              builder: (_) => AutoCapturePage(ledger: ledger),
+            ),
+          )
+          .then((_) => _refreshPendingCaptures());
     } else if (value == 'recurring') {
       Navigator.of(context).push(
         MaterialPageRoute<void>(builder: (_) => RecurringPage(ledger: ledger)),
@@ -769,7 +822,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               child: Image.asset('assets/app_icon.png', fit: BoxFit.cover),
             ),
             const SizedBox(width: 10),
-            const Expanded(
+            Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
@@ -779,7 +832,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: beInk,
+                      color: BeColors.of(context).ink,
                       fontWeight: FontWeight.w800,
                       fontSize: 16,
                       letterSpacing: -.5,
@@ -788,7 +841,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   Text(
                     '我的财务',
                     style: TextStyle(
-                      color: beMuted,
+                      color: BeColors.of(context).muted,
                       fontSize: 10,
                       fontWeight: FontWeight.w500,
                     ),
@@ -823,6 +876,46 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             ListView(
               padding: const EdgeInsets.fromLTRB(20, 10, 20, 100),
               children: [
+                if (_pendingCaptures > 0) ...[
+                  Material(
+                    color: BeColors.of(context).card,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(18),
+                      side: BorderSide(color: BeColors.of(context).border),
+                    ),
+                    child: ListTile(
+                      leading: Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: BeColors.of(context).accentSoft,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Icon(
+                          Icons.bolt_rounded,
+                          color: BeColors.of(context).accent,
+                        ),
+                      ),
+                      title: Text(
+                        '检测到 $_pendingCaptures 笔待确认账单',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          color: BeColors.of(context).ink,
+                        ),
+                      ),
+                      subtitle: const Text('来自微信 / 支付宝通知，点击确认入账'),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () => Navigator.of(context)
+                          .push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => AutoCapturePage(ledger: ledger),
+                            ),
+                          )
+                          .then((_) => _refreshPendingCaptures()),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 BeBalanceCard(
                   currency: displayCurrency,
                   balance: '${currencySymbol(displayCurrency)} ${money(total)}',
@@ -1126,9 +1219,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         margin: const EdgeInsets.only(bottom: 12),
                         padding: const EdgeInsets.all(22),
                         decoration: BoxDecoration(
-                          color: Colors.white,
+                          color: BeColors.of(context).card,
                           borderRadius: BorderRadius.circular(20),
-                          border: Border.all(color: beBorder),
+                          border: Border.all(
+                            color: BeColors.of(context).border,
+                          ),
                         ),
                         child: Row(
                           children: [
@@ -1358,21 +1453,24 @@ class PageTitle extends StatelessWidget {
   final String title, subtitle;
   const PageTitle(this.title, this.subtitle, {super.key});
   @override
-  Widget build(BuildContext c) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(
-        title,
-        style: const TextStyle(
-          fontSize: 25,
-          color: ink,
-          fontWeight: FontWeight.w800,
+  Widget build(BuildContext c) {
+    final colors = BeColors.of(c);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          title,
+          style: TextStyle(
+            fontSize: 25,
+            color: colors.ink,
+            fontWeight: FontWeight.w800,
+          ),
         ),
-      ),
-      const SizedBox(height: 4),
-      Text(subtitle, style: const TextStyle(color: Colors.blueGrey)),
-    ],
-  );
+        const SizedBox(height: 4),
+        Text(subtitle, style: TextStyle(color: colors.muted)),
+      ],
+    );
+  }
 }
 
 class EmptyState extends StatelessWidget {
@@ -1385,30 +1483,38 @@ class EmptyState extends StatelessWidget {
     required this.subtitle,
   });
   @override
-  Widget build(BuildContext c) => Container(
-    margin: const EdgeInsets.only(top: 12),
-    padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 20),
-    decoration: BoxDecoration(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(20),
-    ),
-    child: Column(
-      children: [
-        Icon(icon, size: 34, color: teal),
-        const SizedBox(height: 14),
-        Text(
-          title,
-          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          subtitle,
-          textAlign: TextAlign.center,
-          style: const TextStyle(color: Colors.blueGrey, fontSize: 13),
-        ),
-      ],
-    ),
-  );
+  Widget build(BuildContext c) {
+    final colors = BeColors.of(c);
+    return Container(
+      margin: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 20),
+      decoration: BoxDecoration(
+        color: colors.card,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: colors.border),
+      ),
+      child: Column(
+        children: [
+          Icon(icon, size: 34, color: colors.accent),
+          const SizedBox(height: 14),
+          Text(
+            title,
+            style: TextStyle(
+              fontWeight: FontWeight.w700,
+              fontSize: 16,
+              color: colors.ink,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            subtitle,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: colors.muted, fontSize: 13),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class EntryTile extends StatelessWidget {
@@ -1424,14 +1530,15 @@ class EntryTile extends StatelessWidget {
   });
   @override
   Widget build(BuildContext c) {
+    final colors = BeColors.of(c);
     final names = ledger.accounts.where((a) => a.id == entry.accountId);
     final name = names.isEmpty ? '未知账户' : names.first.name;
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: colors.card,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: beBorder),
+        border: Border.all(color: colors.border),
       ),
       child: Material(
         color: Colors.transparent,
@@ -1442,11 +1549,11 @@ class EntryTile extends StatelessWidget {
           ),
           leading: CircleAvatar(
             backgroundColor: entry.income
-                ? const Color(0xffe5f6ef)
-                : const Color(0xffeaf4ff),
+                ? colors.successSoft
+                : colors.accentSoft,
             child: Icon(
               entry.income ? Icons.south_west : Icons.north_east,
-              color: entry.income ? teal : navy,
+              color: entry.income ? colors.success : colors.ink,
               size: 19,
             ),
           ),
@@ -1463,7 +1570,7 @@ class EntryTile extends StatelessWidget {
               Text(name, maxLines: 2, softWrap: true),
               Text(
                 '${entry.date.year}/${entry.date.month.toString().padLeft(2, '0')}/${entry.date.day.toString().padLeft(2, '0')}',
-                style: const TextStyle(fontSize: 12, color: beMuted),
+                style: TextStyle(fontSize: 12, color: colors.muted),
               ),
               if (entry.pending)
                 const Text(
@@ -1789,13 +1896,14 @@ class _ReportViewState extends State<ReportView> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10),
               decoration: BoxDecoration(
-                color: beSurface,
+                color: BeColors.of(context).surface,
                 borderRadius: BorderRadius.circular(12),
               ),
               child: DropdownButtonHideUnderline(
                 child: DropdownButton<String>(
                   value: currency,
                   isDense: true,
+                  dropdownColor: BeColors.of(context).card,
                   icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
                   items: Account.supportedCurrencies
                       .map(

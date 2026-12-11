@@ -23,6 +23,12 @@ class _ToolItem {
 
 const _groups = <String, List<_ToolItem>>{
   '日常管理': [
+    _ToolItem(
+      'auto-capture',
+      '自动记账（微信/支付宝）',
+      'Android 监听支付通知并一键确认入账',
+      Icons.bolt_rounded,
+    ),
     _ToolItem('recurring', '周期账单', '管理固定收支', Icons.repeat_rounded),
     _ToolItem('categories', '分类管理', '整理账单分类', Icons.category_outlined),
     _ToolItem('reminders', '记账提醒', '设置每日提醒', Icons.notifications_none_rounded),
@@ -47,6 +53,12 @@ const _groups = <String, List<_ToolItem>>{
     _ToolItem('xlsx', '导出账单 Excel', '导出可筛选表格', Icons.grid_on_rounded),
   ],
   '隐私与安全': [
+    _ToolItem(
+      'theme',
+      '外观与深色模式',
+      '跟随系统、浅色或深色主题',
+      Icons.dark_mode_outlined,
+    ),
     _ToolItem('lock', '应用锁', '使用设备身份验证', Icons.lock_outline_rounded),
     _ToolItem('storage-security', '本地账本加密', '管理设备内数据保护', Icons.shield_outlined),
   ],
@@ -63,119 +75,125 @@ const _groups = <String, List<_ToolItem>>{
 class _ToolsSheet extends StatelessWidget {
   const _ToolsSheet();
   @override
-  Widget build(BuildContext context) => DraggableScrollableSheet(
-    expand: false,
-    initialChildSize: .78,
-    minChildSize: .45,
-    maxChildSize: .94,
-    builder: (context, controller) => ListView(
-      controller: controller,
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    '工具与设置',
-                    style: TextStyle(
-                      fontSize: 23,
-                      fontWeight: FontWeight.w800,
-                      color: beInk,
+  Widget build(BuildContext context) {
+    final c = BeColors.of(context);
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: .78,
+      minChildSize: .45,
+      maxChildSize: .94,
+      builder: (context, controller) => ListView(
+        controller: controller,
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '工具与设置',
+                      style: TextStyle(
+                        fontSize: 23,
+                        fontWeight: FontWeight.w800,
+                        color: c.ink,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '管理账本、备份与安全',
-                    style: TextStyle(color: beMuted, fontSize: 13),
-                  ),
-                ],
+                    const SizedBox(height: 4),
+                    Text(
+                      '管理账本、备份与安全',
+                      style: TextStyle(color: c.muted, fontSize: 13),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: '关闭菜单',
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.close_rounded),
+              ),
+            ],
+          ),
+          for (final group in _groups.entries) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 22, 4, 9),
+              child: Text(
+                group.key,
+                style: TextStyle(
+                  color: c.muted,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
-            IconButton(
-              tooltip: '关闭菜单',
-              onPressed: () => Navigator.pop(context),
-              icon: const Icon(Icons.close_rounded),
+            Container(
+              decoration: BoxDecoration(
+                color: c.card,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: c.border),
+              ),
+              child: Material(
+                color: Colors.transparent,
+                child: Column(
+                  children: [
+                    for (var i = 0; i < group.value.length; i++) ...[
+                      if (i > 0)
+                        const Padding(
+                          padding: EdgeInsets.only(left: 62, right: 14),
+                          child: Divider(height: 1),
+                        ),
+                      _ToolRow(item: group.value[i]),
+                    ],
+                  ],
+                ),
+              ),
             ),
           ],
-        ),
-        for (final group in _groups.entries) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 22, 4, 9),
+          const SizedBox(height: 20),
+          Center(
             child: Text(
-              group.key,
-              style: const TextStyle(
-                color: beMuted,
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-          Container(
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: beBorder),
-            ),
-            child: Material(
-              color: Colors.transparent,
-              child: Column(
-                children: [
-                  for (var i = 0; i < group.value.length; i++) ...[
-                    if (i > 0)
-                      const Padding(
-                        padding: EdgeInsets.only(left: 62, right: 14),
-                        child: Divider(height: 1),
-                      ),
-                    _ToolRow(item: group.value[i]),
-                  ],
-                ],
-              ),
+              'FreeMyFinance  v$appVersion',
+              style: TextStyle(color: c.muted, fontSize: 12),
             ),
           ),
         ],
-        const SizedBox(height: 20),
-        const Center(
-          child: Text(
-            'FreeMyFinance  v$appVersion',
-            style: TextStyle(color: beMuted, fontSize: 12),
-          ),
-        ),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }
 
 class _ToolRow extends StatelessWidget {
   final _ToolItem item;
   const _ToolRow({required this.item});
   @override
-  Widget build(BuildContext context) => ListTile(
-    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-    leading: Container(
-      width: 38,
-      height: 38,
-      decoration: BoxDecoration(
-        color: const Color(0xffeaf4ff),
-        borderRadius: BorderRadius.circular(12),
+  Widget build(BuildContext context) {
+    final c = BeColors.of(context);
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+      leading: Container(
+        width: 38,
+        height: 38,
+        decoration: BoxDecoration(
+          color: c.accentSoft,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Icon(item.icon, color: c.accent, size: 20),
       ),
-      child: Icon(item.icon, color: beBlue, size: 20),
-    ),
-    title: Text(
-      item.title,
-      style: const TextStyle(
-        fontWeight: FontWeight.w700,
-        fontSize: 14,
-        color: beInk,
+      title: Text(
+        item.title,
+        style: TextStyle(
+          fontWeight: FontWeight.w700,
+          fontSize: 14,
+          color: c.ink,
+        ),
       ),
-    ),
-    subtitle: Text(
-      item.subtitle,
-      style: const TextStyle(color: beMuted, fontSize: 12),
-    ),
-    trailing: const Icon(Icons.chevron_right_rounded, color: beMuted),
-    onTap: () => Navigator.pop(context, item.id),
-  );
+      subtitle: Text(
+        item.subtitle,
+        style: TextStyle(color: c.muted, fontSize: 12),
+      ),
+      trailing: Icon(Icons.chevron_right_rounded, color: c.muted),
+      onTap: () => Navigator.pop(context, item.id),
+    );
+  }
 }

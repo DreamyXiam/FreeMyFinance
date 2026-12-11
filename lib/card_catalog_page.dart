@@ -215,11 +215,12 @@ class _CardTile extends StatelessWidget {
   const _CardTile({required this.card, required this.onTap});
   @override
   Widget build(BuildContext context) {
+    final colors = BeColors.of(context);
     return Material(
-      color: Colors.white,
+      color: colors.card,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
-        side: const BorderSide(color: beBorder),
+        side: BorderSide(color: colors.border),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -235,16 +236,19 @@ class _CardTile extends StatelessWidget {
                 cacheWidth: 400,
                 loadingBuilder: (c, child, progress) => progress == null
                     ? child
-                    : const ColoredBox(
-                        color: beSurface,
+                    : ColoredBox(
+                        color: colors.surface,
                         child: Center(
-                          child: Icon(Icons.credit_card, color: beMuted),
+                          child: Icon(Icons.credit_card, color: colors.muted),
                         ),
                       ),
-                errorBuilder: (_, _, _) => const ColoredBox(
-                  color: beSurface,
+                errorBuilder: (_, _, _) => ColoredBox(
+                  color: colors.surface,
                   child: Center(
-                    child: Icon(Icons.broken_image_outlined, color: beMuted),
+                    child: Icon(
+                      Icons.broken_image_outlined,
+                      color: colors.muted,
+                    ),
                   ),
                 ),
               ),
@@ -262,10 +266,10 @@ class _CardTile extends StatelessWidget {
                       card.name,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
-                        color: beInk,
+                        color: colors.ink,
                       ),
                     ),
                     const Spacer(),
@@ -273,7 +277,7 @@ class _CardTile extends StatelessWidget {
                       '${card.issuer} · ${card.country}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 11, color: beMuted),
+                      style: TextStyle(fontSize: 11, color: colors.muted),
                     ),
                   ],
                 ),

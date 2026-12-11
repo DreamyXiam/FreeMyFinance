@@ -8,7 +8,6 @@ import 'ledger.dart';
 import 'account_icon.dart';
 import 'card_artwork_cache.dart';
 
-const _bg = beBackground, _ink = beInk;
 String _symbol(String c) => switch (c) {
   'CNY' => '¥',
   'HKD' => 'HK\$',
@@ -180,20 +179,21 @@ class _WalletPageState extends State<WalletPage>
 
   @override
   Widget build(BuildContext context) {
+    final c = BeColors.of(context);
     final items = _items;
     final selected = items.isEmpty
         ? 0
         : _position.round().clamp(0, items.length - 1);
     return Scaffold(
-      backgroundColor: _bg,
+      backgroundColor: c.background,
       appBar: AppBar(
-        backgroundColor: _bg,
-        title: const Text(
+        backgroundColor: c.background,
+        title: Text(
           '卡包',
           style: TextStyle(
             fontWeight: FontWeight.w800,
             fontSize: 26,
-            color: _ink,
+            color: c.ink,
           ),
         ),
         actions: [
@@ -394,8 +394,8 @@ class _WalletPageState extends State<WalletPage>
                     onPressed: () => Navigator.pop(context),
                     tooltip: '关闭卡包',
                     style: IconButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: _ink,
+                      backgroundColor: c.card,
+                      foregroundColor: c.ink,
                       minimumSize: const Size(56, 56),
                     ),
                     icon: const Icon(Icons.close),

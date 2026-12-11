@@ -1,5 +1,6 @@
 package org.freemyfinance.free_my_finance
 
+import android.content.ComponentName
 import android.content.Intent
 import android.app.DownloadManager
 import android.content.Context
@@ -10,6 +11,7 @@ import android.os.Bundle
 import android.os.Build
 import android.os.Environment
 import android.net.Uri
+import android.provider.Settings
 import android.util.Base64
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -20,6 +22,7 @@ import java.io.File
 class MainActivity : FlutterFragmentActivity() {
     private val iconChannel = "org.freemyfinance.free_my_finance/app_icons"
     private val downloadChannel = "org.freemyfinance.free_my_finance/update_download"
+    private val autoCaptureChannel = "org.freemyfinance.free_my_finance/auto_capture"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -167,6 +170,63 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             } catch (error: Exception) {
                 result.error("UPDATE_DOWNLOAD_ERROR", error.message ?: "Unable to download update", null)
+            }
+        }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, autoCaptureChannel).setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "isPermissionGranted" -> {
+                        val enabledListeners = Settings.Secure.getString(
+                            contentResolver,
+                            "enabled_notification_listeners"
+                        ).orEmpty()
+                        val component = ComponentName(this, PaymentNotificationService::class.java)
+                        val granted = enabledListeners.split(":").any { entry ->
+                            entry == component.flattenToString() || entry == component.flattenToShortString()
+                        }
+                        result.success(granted)
+                    }
+                    "openNotificationListenerSettings" -> {
+                        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(null)
+                    }
+                    "openBatteryOptimizationSettings" -> {
+                        val intent = try {
+                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        } catch (_: Exception) {
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", packageName, null)
+                            )
+                        }.apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(null)
+                    }
+                    "isEnabled" -> result.success(AutoCaptureStore.isEnabled(applicationContext))
+                    "setEnabled" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        AutoCaptureStore.setEnabled(applicationContext, enabled)
+                        result.success(null)
+                    }
+                    "getPendingCaptures" -> result.success(AutoCaptureStore.listPending(applicationContext))
+                    "removePendingCapture" -> {
+                        val id = call.argument<String>("id") ?: throw IllegalArgumentException("Missing capture ID")
+                        AutoCaptureStore.remove(applicationContext, id)
+                        result.success(null)
+                    }
+                    "clearPendingCaptures" -> {
+                        AutoCaptureStore.clear(applicationContext)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (error: Exception) {
+                result.error("AUTO_CAPTURE_ERROR", error.message ?: "Unable to manage auto capture", null)
             }
         }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, iconChannel).setMethodCallHandler { call, result ->
