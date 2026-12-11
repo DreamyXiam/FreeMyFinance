@@ -19,8 +19,12 @@ object AutoCaptureStore {
     private const val PREFS_NAME = "freemyfinance_auto_capture"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_PENDING = "pending_items"
+    private const val KEY_LOGS = "debug_logs"
+    private const val KEY_SEEN = "seen_fingerprints"
     private const val MAX_ITEMS = 100
-    private const val DEDUPE_WINDOW_MS = 15_000L
+    private const val MAX_LOGS = 20
+    private const val MAX_SEEN = 500
+    private const val DEDUPE_WINDOW_MS = 30_000L
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -51,7 +55,7 @@ object AutoCaptureStore {
                     "packageName" to obj.optString("packageName"),
                     "title" to obj.optString("title"),
                     "text" to obj.optString("text"),
-                    "postTime" to obj.optLong("postTime")
+                    "postTime" to obj.optLong("billTime", obj.optLong("postTime"))
                 )
             )
         }
@@ -64,7 +68,9 @@ object AutoCaptureStore {
         packageName: String,
         title: String,
         text: String,
-        postTime: Long
+        postTime: Long,
+        dedupeKey: String = "",
+        billTime: Long = postTime
     ): JSONObject? {
         val raw = prefs(context).getString(KEY_PENDING, "[]") ?: "[]"
         val array = try {
@@ -72,13 +78,18 @@ object AutoCaptureStore {
         } catch (_: Exception) {
             JSONArray()
         }
+        val effectiveKey = dedupeKey.ifEmpty { "$packageName|$title|$text" }
+        // Persistent deduplication for explicit bill fingerprints (same merchant + amount + billTime).
+        if (dedupeKey.isNotEmpty() && isSeenFingerprint(context, effectiveKey)) {
+            return null
+        }
         for (i in 0 until array.length()) {
             val existing = array.optJSONObject(i) ?: continue
-            val sameContent = existing.optString("packageName") == packageName &&
-                existing.optString("title") == title &&
-                existing.optString("text") == text
+            val existingKey = existing.optString("dedupeKey").ifEmpty {
+                "${existing.optString("packageName")}|${existing.optString("title")}|${existing.optString("text")}"
+            }
             val withinWindow = kotlin.math.abs(postTime - existing.optLong("postTime")) <= DEDUPE_WINDOW_MS
-            if (sameContent && withinWindow) return null
+            if (existingKey == effectiveKey && withinWindow) return null
         }
 
         val item = JSONObject().apply {
@@ -87,6 +98,8 @@ object AutoCaptureStore {
             put("title", title)
             put("text", text)
             put("postTime", postTime)
+            put("billTime", billTime)
+            put("dedupeKey", effectiveKey)
         }
 
         val next = JSONArray()
@@ -96,7 +109,42 @@ object AutoCaptureStore {
             next.put(array.get(i))
         }
         prefs(context).edit().putString(KEY_PENDING, next.toString()).apply()
+        if (dedupeKey.isNotEmpty()) {
+            recordSeenFingerprint(context, effectiveKey)
+        }
         return item
+    }
+
+    @Synchronized
+    private fun isSeenFingerprint(context: Context, key: String): Boolean {
+        val raw = prefs(context).getString(KEY_SEEN, "[]") ?: "[]"
+        val array = try {
+            JSONArray(raw)
+        } catch (_: Exception) {
+            return false
+        }
+        for (i in 0 until array.length()) {
+            if (array.optString(i) == key) return true
+        }
+        return false
+    }
+
+    @Synchronized
+    private fun recordSeenFingerprint(context: Context, key: String) {
+        val raw = prefs(context).getString(KEY_SEEN, "[]") ?: "[]"
+        val array = try {
+            JSONArray(raw)
+        } catch (_: Exception) {
+            JSONArray()
+        }
+        val next = JSONArray()
+        next.put(key)
+        val keep = minOf(array.length(), MAX_SEEN - 1)
+        for (i in 0 until keep) {
+            val existing = array.optString(i)
+            if (existing.isNotEmpty() && existing != key) next.put(existing)
+        }
+        prefs(context).edit().putString(KEY_SEEN, next.toString()).apply()
     }
 
     @Synchronized
@@ -119,6 +167,41 @@ object AutoCaptureStore {
     fun clear(context: Context) {
         prefs(context).edit().putString(KEY_PENDING, "[]").apply()
     }
+
+    @Synchronized
+    fun logDebug(context: Context, message: String) {
+        val raw = prefs(context).getString(KEY_LOGS, "[]") ?: "[]"
+        val array = try {
+            JSONArray(raw)
+        } catch (_: Exception) {
+            JSONArray()
+        }
+        val cal = java.util.Calendar.getInstance()
+        val ts = String.format(
+            "%02d:%02d:%02d",
+            cal.get(java.util.Calendar.HOUR_OF_DAY),
+            cal.get(java.util.Calendar.MINUTE),
+            cal.get(java.util.Calendar.SECOND)
+        )
+        val next = JSONArray()
+        next.put("[$ts] $message")
+        val keep = minOf(array.length(), MAX_LOGS - 1)
+        for (i in 0 until keep) {
+            next.put(array.get(i))
+        }
+        prefs(context).edit().putString(KEY_LOGS, next.toString()).apply()
+    }
+
+    @Synchronized
+    fun listDebugLogs(context: Context): List<String> {
+        val raw = prefs(context).getString(KEY_LOGS, "[]") ?: "[]"
+        val array = try {
+            JSONArray(raw)
+        } catch (_: Exception) {
+            JSONArray()
+        }
+        return List(array.length()) { i -> array.optString(i) }.filter { it.isNotEmpty() }
+    }
 }
 
 class PaymentNotificationService : NotificationListenerService() {
@@ -128,12 +211,9 @@ class PaymentNotificationService : NotificationListenerService() {
         private const val CHANNEL_ID = "auto_capture_channel"
         private const val NOTIFICATION_ID = 702
 
-        private val AMOUNT_REGEX = Regex("""(?:¥|￥|RMB|CNY)?\s*\d+(?:,\d{3})*(?:\.\d{1,2})?""")
+        private val AMOUNT_REGEX = Regex("""(?:¥|￥|RMB|CNY)\s*\d+(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:,\d{3})*(?:\.\d{1,2})?\s*元""")
         private val PAYMENT_KEYWORDS = listOf(
-            "支付", "付款", "消费", "收款", "扣款", "到账", "支出", "收入", "转账", "退款", "花呗", "余额宝", "零钱"
-        )
-        private val WECHAT_PAY_MARKERS = listOf(
-            "微信支付", "微信收款", "收款助手", "服务通知", "支付凭证", "零钱", "收款到账"
+            "支付", "付款", "消费", "收款", "扣款", "到账", "支出", "收入", "转账", "退款", "红包", "花呗", "余额宝", "零钱", "账单", "交易"
         )
         private val IGNORE_KEYWORDS = listOf(
             "领红包", "优惠券", "立减金", "签到", "蚂蚁森林", "庄园", "抽奖", "邀请好友", "广告"
@@ -152,18 +232,26 @@ class PaymentNotificationService : NotificationListenerService() {
             return
         }
 
-        val extras = notification.extras ?: return
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
-        val shortText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-        val text = if (bigText.isNotEmpty()) bigText else shortText
+        val extras = notification.extras
+        val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val parts = linkedSetOf<String>()
+        fun addPart(v: CharSequence?) {
+            val s = v?.toString()?.trim().orEmpty()
+            if (s.isNotEmpty()) parts.add(s)
+        }
+        addPart(extras?.getCharSequence(Notification.EXTRA_BIG_TEXT))
+        addPart(extras?.getCharSequence(Notification.EXTRA_TEXT))
+        addPart(extras?.getCharSequence(Notification.EXTRA_SUB_TEXT))
+        addPart(extras?.getCharSequence(Notification.EXTRA_SUMMARY_TEXT))
+        extras?.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.forEach { addPart(it) }
+        addPart(notification.tickerText)
+        val text = parts.joinToString("\n")
         if (title.isEmpty() && text.isEmpty()) return
 
-        val combined = "$title $text"
+        val combined = "$title\n$text"
         if (IGNORE_KEYWORDS.any { combined.contains(it) }) return
         if (!AMOUNT_REGEX.containsMatchIn(combined)) return
         if (PAYMENT_KEYWORDS.none { combined.contains(it) }) return
-        if (pkg == WECHAT_PACKAGE && WECHAT_PAY_MARKERS.none { combined.contains(it) }) return
 
         val saved = AutoCaptureStore.enqueue(
             context = applicationContext,
@@ -173,51 +261,83 @@ class PaymentNotificationService : NotificationListenerService() {
             postTime = sbn.postTime
         ) ?: return
 
-        postPromptNotification(pkg, saved.optString("text").ifEmpty { title })
+        AutoCaptureNotifier.postPrompt(
+            context = applicationContext,
+            pkg = pkg,
+            captureId = saved.optString("id"),
+            preview = saved.optString("text").ifEmpty { title }
+        )
+    }
+}
+
+object AutoCaptureNotifier {
+    private const val WECHAT_PACKAGE = "com.tencent.mm"
+    private const val CHANNEL_ID = "auto_capture_channel"
+    const val NOTIFICATION_ID = 702
+    const val EXTRA_ACTION = "auto_capture_action"
+    const val EXTRA_CAPTURE_ID = "auto_capture_id"
+    const val ACTION_OPEN = "open"
+    const val ACTION_EDIT = "edit"
+    const val ACTION_CONFIRM = "confirm"
+
+    fun cancel(context: Context) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        manager?.cancel(NOTIFICATION_ID)
     }
 
-    private fun postPromptNotification(pkg: String, preview: String) {
+    fun postPrompt(context: Context, pkg: String, captureId: String, preview: String) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             return
         }
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "自动记账捕获",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "检测到微信或支付宝支付通知时提醒确认入账"
+                description = "检测到微信或支付宝支付时提醒确认入账"
             }
             manager.createNotificationChannel(channel)
         }
 
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra("open_auto_capture", true)
+        fun buildActionIntent(action: String, requestCode: Int): PendingIntent {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_ACTION, action)
+                putExtra(EXTRA_CAPTURE_ID, captureId)
+            }
+            return PendingIntent.getActivity(
+                context,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
         }
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            NOTIFICATION_ID,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+
+        val openIntent = buildActionIntent(ACTION_OPEN, NOTIFICATION_ID)
+        val editIntent = buildActionIntent(ACTION_EDIT, NOTIFICATION_ID + 1)
+        val confirmIntent = buildActionIntent(ACTION_CONFIRM, NOTIFICATION_ID + 2)
 
         val sourceLabel = if (pkg == WECHAT_PACKAGE) "微信" else "支付宝"
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID)
+            Notification.Builder(context, CHANNEL_ID)
         } else {
             @Suppress("DEPRECATION")
-            Notification.Builder(this)
+            Notification.Builder(context)
         }
 
+        @Suppress("DEPRECATION")
         val notification = builder
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("检测到$sourceLabel 账单，点击确认入账")
+            .setContentTitle("检测到$sourceLabel 账单")
             .setContentText(preview)
+            .setStyle(Notification.BigTextStyle().bigText(preview))
             .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
+            .setContentIntent(openIntent)
+            .addAction(0, "编辑详情", editIntent)
+            .addAction(0, "直接记账", confirmIntent)
             .build()
 
         manager.notify(NOTIFICATION_ID, notification)

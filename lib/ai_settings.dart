@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'ai_usage.dart';
+import 'be_ui.dart';
 import 'ledger.dart';
 
 class AiKeyStore {
@@ -25,6 +27,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   final keyController = TextEditingController();
   late final TextEditingController promptController;
   bool configured = false, busy = true, visible = false;
+  AiUsageStats usage = const AiUsageStats();
 
   @override
   void initState() {
@@ -36,9 +39,11 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   Future<void> load() async {
     try {
       final key = await keyStore.read();
+      final stats = await const AiUsageStore().load();
       if (mounted) {
         setState(() {
           configured = key != null && key.isNotEmpty;
+          usage = stats;
           busy = false;
         });
       }
@@ -49,6 +54,22 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
             .showSnackBar(const SnackBar(content: Text('无法读取已保存的 API Key')));
       }
     }
+  }
+
+  Future<void> resetUsage() async {
+    await const AiUsageStore().reset();
+    if (mounted) {
+      setState(() => usage = const AiUsageStats());
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已清零 Token 用量统计')));
+    }
+  }
+
+  String _formatTokens(int count) {
+    if (count >= 1000000) return '${(count / 1000000).toStringAsFixed(2)}M';
+    if (count >= 1000) return '${(count / 1000).toStringAsFixed(1)}K';
+    return '$count';
   }
 
   @override
@@ -112,9 +133,11 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('AI 分析设置')),
-    body: ListView(
+    body: SingleChildScrollView(
       padding: const EdgeInsets.all(20),
-      children: [
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
         Card(
           child: Padding(
             padding: const EdgeInsets.all(18),
@@ -169,6 +192,110 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Token 用量与估算费用',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    if (usage.requests > 0)
+                      TextButton(
+                        onPressed: resetUsage,
+                        child: const Text('清零统计'),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '模型：deepseek-flash（含账单分析与 AI 截图识别）',
+                  style: TextStyle(
+                    color: BeColors.of(context).muted,
+                    fontSize: 12,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '累计 Token',
+                            style: TextStyle(
+                              color: BeColors.of(context).muted,
+                              fontSize: 12,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            _formatTokens(usage.totalTokens),
+                            style: TextStyle(
+                              color: BeColors.of(context).ink,
+                              fontSize: 22,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '估算金额',
+                            style: TextStyle(
+                              color: BeColors.of(context).muted,
+                              fontSize: 12,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '¥ ${usage.estimatedYuan.toStringAsFixed(4)}',
+                            style: TextStyle(
+                              color: BeColors.of(context).accent,
+                              fontSize: 22,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  '累计调用 ${usage.requests} 次 · 缓存命中 ${_formatTokens(usage.cacheHitTokens)} · 缓存未命中 ${_formatTokens(usage.cacheMissTokens)} · 输出 ${_formatTokens(usage.outputTokens)}',
+                  style: TextStyle(
+                    color: BeColors.of(context).muted,
+                    fontSize: 12,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '计价标准（元/百万 tokens）：空闲(00:30-08:30) 命中 0.02 / 未命中 1 / 输出 4；高峰 命中 0.04 / 未命中 2 / 输出 8。估算仅供参考，实际以 DeepSeek 控制台账单为准。',
+                  style: TextStyle(
+                    color: BeColors.of(context).muted,
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
                 const Text(
                   '默认分析提示词',
                   style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
@@ -202,6 +329,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
           ),
         ),
       ],
+    ),
     ),
   );
 }

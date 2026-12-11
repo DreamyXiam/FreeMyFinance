@@ -1,19 +1,31 @@
-import 'package:flutter/material.dart';
+import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'ai_settings.dart';
 import 'auto_capture.dart';
 import 'be_ui.dart';
 import 'ledger.dart';
+import 'screenshot_capture.dart';
 
 class AutoCapturePage extends StatefulWidget {
   final Ledger ledger;
   final AutoCaptureBridge? bridge;
   final CaptureRuleStore? ruleStore;
+  final String? initialEditCaptureId;
+  final String? initialImagePath;
 
   const AutoCapturePage({
     super.key,
     required this.ledger,
     this.bridge,
     this.ruleStore,
+    this.initialEditCaptureId,
+    this.initialImagePath,
   });
 
   @override
@@ -27,10 +39,17 @@ class _AutoCapturePageState extends State<AutoCapturePage>
 
   bool _loading = true;
   bool _permissionGranted = false;
+  bool _accessibilityGranted = false;
+  bool _postNotificationGranted = true;
   bool _enabled = false;
+  bool _handledInitialEdit = false;
+  bool _handledInitialImage = false;
+  bool _recognizingOcr = false;
+  ScreenshotEngine _engine = ScreenshotEngine.localOcr;
   List<SuggestedCapture> _pending = const [];
   List<SuggestedCapture> _simulated = const [];
   Map<String, LearnedCaptureRule> _rules = const {};
+  List<String> _debugLogs = const [];
 
   @override
   void initState() {
@@ -58,16 +77,36 @@ class _AutoCapturePageState extends State<AutoCapturePage>
 
   Future<void> _refresh() async {
     final granted = await _bridge.isPermissionGranted();
+    final accessibility = await _bridge.isAccessibilityGranted();
+    final postNotif = await _bridge.isPostNotificationGranted();
     final enabled = await _bridge.isEnabled();
     final payments = await _bridge.getPendingPayments();
+    final uniquePayments = <ParsedPayment>[];
+    for (final p in payments) {
+      if (CaptureRuleStore.isDuplicateInLedger(p, widget.ledger)) {
+        await _bridge.removePending(p.id);
+      } else {
+        uniquePayments.add(p);
+      }
+    }
     final rules = await _ruleStore.loadAll();
+    final logs = await _bridge.getDebugLogs();
+    final prefs = await SharedPreferences.getInstance();
+    final storedEngine = preferredScreenshotEngine(
+      prefs.getString(screenshotEnginePreferenceKey),
+    );
     if (!mounted) return;
     setState(() {
       _permissionGranted = granted;
+      _accessibilityGranted = accessibility;
+      _postNotificationGranted = postNotif;
       _enabled = enabled;
+      _engine = storedEngine;
       _rules = rules;
+      _debugLogs = logs;
       _pending = [
-        for (final p in payments) _ruleStore.suggest(p, widget.ledger, rules),
+        for (final p in uniquePayments)
+          _ruleStore.suggest(p, widget.ledger, rules),
       ];
       _simulated = [
         for (final s in _simulated)
@@ -75,19 +114,184 @@ class _AutoCapturePageState extends State<AutoCapturePage>
       ];
       _loading = false;
     });
+    if (!_handledInitialEdit &&
+        widget.initialEditCaptureId != null &&
+        _pending.isNotEmpty) {
+      _handledInitialEdit = true;
+      final target = _pending.firstWhere(
+        (item) => item.payment.id == widget.initialEditCaptureId,
+        orElse: () => _pending.first,
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _editAndConfirm(target, isSimulated: false);
+      });
+    }
+    if (!_handledInitialImage && widget.initialImagePath != null) {
+      _handledInitialImage = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _recognizeImageFile(widget.initialImagePath!, deleteAfter: true);
+        }
+      });
+    }
+  }
+
+  Future<void> _pickAndRecognizeScreenshot() async {
+    if (_recognizingOcr) return;
+    try {
+      final file = await FilePicker.pickFile(type: FileType.image);
+      if (file == null || !mounted) return;
+      final length = await file.length() ?? 0;
+      if (!mounted) return;
+      if (length > 15 * 1024 * 1024) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('图片超过 15 MB，请选择普通截图')));
+        return;
+      }
+      final bytes = await file.readAsBytes();
+      final tempDir = await getTemporaryDirectory();
+      final tempFile = File(
+        '${tempDir.path}${Platform.pathSeparator}ocr_pick_${DateTime.now().millisecondsSinceEpoch}.img',
+      );
+      await tempFile.writeAsBytes(bytes, flush: true);
+      await _recognizeImageFile(tempFile.path, deleteAfter: true);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('读取截图失败，请重试')));
+      }
+    }
+  }
+
+  Future<void> _setEngine(ScreenshotEngine next) async {
+    setState(() => _engine = next);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(screenshotEnginePreferenceKey, next.name);
+  }
+
+  Future<void> _recognizeImageFile(
+    String path, {
+    required bool deleteAfter,
+  }) async {
+    if (_engine == ScreenshotEngine.localOcr && !_bridge.isSupported) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('本地 OCR 仅支持 Android 端')));
+      }
+      return;
+    }
+    setState(() => _recognizingOcr = true);
+    try {
+      late List<ParsedPayment> parsed;
+      final engineLabel = _engine == ScreenshotEngine.ai ? 'AI' : '本地 OCR';
+      if (_engine == ScreenshotEngine.ai) {
+        final key = await const AiKeyStore().read();
+        if (!mounted) return;
+        if (key == null || key.trim().isEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text('请先在 AI 分析设置中填写 DeepSeek API Key'),
+              action: SnackBarAction(
+                label: '去设置',
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (_) => AiSettingsPage(ledger: widget.ledger),
+                  ),
+                ),
+              ),
+            ),
+          );
+          return;
+        }
+        final bytes = await File(path).readAsBytes();
+        final ai = AiScreenshotRecognizer();
+        try {
+          parsed = await ai.recognizeBytes(bytes, apiKey: key);
+        } finally {
+          ai.close();
+        }
+      } else {
+        final lines = await _bridge.ocrImage(path);
+        parsed = LocalOcrBillParser.parseLines(lines);
+      }
+      if (!mounted) return;
+      if (parsed.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('$engineLabel 未在截图中识别到有效账单，可切换另一种识别方式重试'),
+          ),
+        );
+        return;
+      }
+      final rules = await _ruleStore.loadAll();
+      final added = <SuggestedCapture>[];
+      var skippedDupes = 0;
+      for (final p in parsed) {
+        if (CaptureRuleStore.isDuplicateInLedger(p, widget.ledger)) {
+          skippedDupes++;
+          continue;
+        }
+        added.add(_ruleStore.suggest(p, widget.ledger, rules));
+      }
+      if (!mounted) return;
+      setState(() {
+        _simulated = [...added, ..._simulated];
+      });
+      final msg = added.isEmpty
+          ? '$engineLabel 识别到 $skippedDupes 笔账单，均已存在于账本中（已自动去重）'
+          : skippedDupes > 0
+          ? '$engineLabel 识别到 ${added.length} 笔新账单（另有 $skippedDupes 笔重复已跳过）'
+          : '$engineLabel 识别到 ${added.length} 笔账单，请确认入账';
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    } on ScreenshotCaptureException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    } on PlatformException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('本地 OCR 失败：${e.message ?? e.code}')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('截图识别失败：$e')));
+      }
+    } finally {
+      if (deleteAfter) {
+        try {
+          final f = File(path);
+          if (await f.exists()) await f.delete();
+        } catch (_) {}
+      }
+      if (mounted) setState(() => _recognizingOcr = false);
+    }
   }
 
   Future<void> _toggleEnabled(bool value) async {
-    if (value && !_permissionGranted) {
-      await _bridge.openNotificationListenerSettings();
+    if (value && !_permissionGranted && !_accessibilityGranted) {
+      await _bridge.openAccessibilitySettings();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('请先在系统设置中授予 FreeMyFinance 通知使用权')),
+          const SnackBar(
+            content: Text('请先开启「无障碍服务（支付页识别）」或「系统通知使用权」'),
+          ),
         );
       }
       return;
     }
     try {
+      if (value && !_postNotificationGranted) {
+        await _bridge.requestPostNotificationPermission();
+      }
       await _bridge.setEnabled(value);
       if (mounted) setState(() => _enabled = value);
     } catch (_) {
@@ -107,6 +311,7 @@ class _AutoCapturePageState extends State<AutoCapturePage>
     bool? income,
     int? cents,
     String? note,
+    DateTime? date,
   }) async {
     final targetAccountId = accountId ?? item.accountId;
     if (targetAccountId == null ||
@@ -120,7 +325,36 @@ class _AutoCapturePageState extends State<AutoCapturePage>
     final finalCategory = (category ?? item.category).trim();
     final finalCents = cents ?? item.payment.cents;
     final finalNote = (note ?? item.payment.merchant).trim();
+    final finalDate = date ?? item.payment.capturedAt;
     if (finalCategory.isEmpty || finalCents <= 0) return;
+
+    final candidate = ParsedPayment(
+      id: item.payment.id,
+      source: item.payment.source,
+      cents: finalCents,
+      income: finalIncome,
+      merchant: finalNote.isEmpty ? item.payment.merchant : finalNote,
+      paymentMethod: item.payment.paymentMethod,
+      rawTitle: item.payment.rawTitle,
+      rawText: item.payment.rawText,
+      capturedAt: finalDate,
+    );
+    if (CaptureRuleStore.isDuplicateInLedger(candidate, widget.ledger)) {
+      if (isSimulated) {
+        _simulated = _simulated
+            .where((e) => e.payment.id != item.payment.id)
+            .toList();
+      } else {
+        await _bridge.removePending(item.payment.id);
+      }
+      await _refresh();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('账本中已存在同商户、同金额、同日期账单，已自动去重')),
+        );
+      }
+      return;
+    }
 
     try {
       await widget.ledger.addEntry(
@@ -131,17 +365,31 @@ class _AutoCapturePageState extends State<AutoCapturePage>
           income: finalIncome,
           category: finalCategory,
           note: finalNote,
-          date: item.payment.capturedAt,
+          date: finalDate,
         ),
       );
-      await _ruleStore.saveRule(
-        LearnedCaptureRule(
-          merchant: item.payment.merchant,
-          category: finalCategory,
-          accountId: targetAccountId,
-          income: finalIncome,
-        ),
-      );
+      // Remember both the user-edited merchant/note and original parsed merchant.
+      if (finalNote.isNotEmpty) {
+        await _ruleStore.saveRule(
+          LearnedCaptureRule(
+            merchant: finalNote,
+            category: finalCategory,
+            accountId: targetAccountId,
+            income: finalIncome,
+          ),
+        );
+      }
+      if (item.payment.merchant.isNotEmpty &&
+          item.payment.merchant != finalNote) {
+        await _ruleStore.saveRule(
+          LearnedCaptureRule(
+            merchant: item.payment.merchant,
+            category: finalCategory,
+            accountId: targetAccountId,
+            income: finalIncome,
+          ),
+        );
+      }
       if (isSimulated) {
         _simulated = _simulated
             .where((e) => e.payment.id != item.payment.id)
@@ -197,6 +445,7 @@ class _AutoCapturePageState extends State<AutoCapturePage>
     var category = categories.contains(item.category)
         ? item.category
         : categories.first;
+    var selectedDate = item.payment.capturedAt;
     final amountController = TextEditingController(
       text: (item.payment.cents / 100).toStringAsFixed(2),
     );
@@ -260,6 +509,33 @@ class _AutoCapturePageState extends State<AutoCapturePage>
                     controller: noteController,
                     decoration: const InputDecoration(labelText: '备注 / 商户'),
                   ),
+                  const SizedBox(height: 8),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('记账日期'),
+                    trailing: Text(
+                      '${selectedDate.year}-${selectedDate.month.toString().padLeft(2, '0')}-${selectedDate.day.toString().padLeft(2, '0')}',
+                    ),
+                    onTap: () async {
+                      final picked = await showDatePicker(
+                        context: context,
+                        initialDate: selectedDate,
+                        firstDate: DateTime(2015),
+                        lastDate: DateTime.now().add(const Duration(days: 365)),
+                      );
+                      if (picked != null) {
+                        setDialogState(
+                          () => selectedDate = DateTime(
+                            picked.year,
+                            picked.month,
+                            picked.day,
+                            selectedDate.hour,
+                            selectedDate.minute,
+                          ),
+                        );
+                      }
+                    },
+                  ),
                 ],
               ),
             ),
@@ -298,6 +574,7 @@ class _AutoCapturePageState extends State<AutoCapturePage>
       income: income,
       cents: parsedCents,
       note: note,
+      date: selectedDate,
     );
   }
 
@@ -390,6 +667,129 @@ class _AutoCapturePageState extends State<AutoCapturePage>
     });
   }
 
+  Future<void> _showRuleEditorDialog({LearnedCaptureRule? existing}) async {
+    if (widget.ledger.accounts.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('请先创建至少一个账户后再添加记忆规则')));
+      return;
+    }
+    final merchantController = TextEditingController(
+      text: existing?.merchant ?? '',
+    );
+    var income = existing?.income ?? false;
+    var accountId =
+        existing != null &&
+            widget.ledger.accounts.any((a) => a.id == existing.accountId)
+        ? existing.accountId
+        : widget.ledger.accounts.first.id;
+    var categories = widget.ledger.categoriesFor(income);
+    var category = existing != null && categories.contains(existing.category)
+        ? existing.category
+        : categories.first;
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          categories = widget.ledger.categoriesFor(income);
+          if (!categories.contains(category)) category = categories.first;
+          return AlertDialog(
+            title: Text(existing == null ? '新增分类记忆规则' : '编辑分类记忆规则'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: merchantController,
+                    autofocus: existing == null,
+                    decoration: const InputDecoration(
+                      labelText: '商户名或关键词',
+                      hintText: '例如：星巴克、美团、地铁、楼下早餐店',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('支出')),
+                      ButtonSegment(value: true, label: Text('收入')),
+                    ],
+                    selected: {income},
+                    onSelectionChanged: (v) =>
+                        setDialogState(() => income = v.first),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: category,
+                    decoration: const InputDecoration(labelText: '自动归类为'),
+                    items: [
+                      for (final c in categories)
+                        DropdownMenuItem(value: c, child: Text(c)),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDialogState(() => category = v);
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: accountId,
+                    decoration: const InputDecoration(labelText: '默认账户'),
+                    items: [
+                      for (final a in widget.ledger.accounts)
+                        DropdownMenuItem(value: a.id, child: Text(a.name)),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDialogState(() => accountId = v);
+                    },
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('保存规则'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    final merchant = merchantController.text.trim();
+    merchantController.dispose();
+    if (saved != true || !mounted) return;
+    if (merchant.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('请填写商户名或关键词')));
+      return;
+    }
+    if (existing != null &&
+        CaptureRuleStore.normalizeMerchantKey(existing.merchant) !=
+            CaptureRuleStore.normalizeMerchantKey(merchant)) {
+      await _ruleStore.deleteRule(existing.merchant);
+    }
+    await _ruleStore.saveRule(
+      LearnedCaptureRule(
+        merchant: merchant,
+        category: category,
+        accountId: accountId,
+        income: income,
+      ),
+      allowGeneric: true,
+    );
+    await _refresh();
+    if (mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('已保存记忆规则：$merchant → $category')));
+    }
+  }
+
   String _accountName(String? id) {
     if (id == null) return '未匹配账户';
     for (final a in widget.ledger.accounts) {
@@ -399,7 +799,7 @@ class _AutoCapturePageState extends State<AutoCapturePage>
   }
 
   String _formatTime(DateTime t) =>
-      '${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')} '
+      '${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')} '
       '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
   @override
@@ -428,6 +828,103 @@ class _AutoCapturePageState extends State<AutoCapturePage>
           : ListView(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
               children: [
+                _card(
+                  context,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: c.accentSoft,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Icon(
+                              Icons.document_scanner_outlined,
+                              color: c.accent,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '截图一键记账',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 15,
+                                    color: c.ink,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  _engine == ScreenshotEngine.ai
+                                      ? '使用个人 DeepSeek API Key 视觉识别，复杂账单更准确（可能产生 API 费用）'
+                                      : '微信/支付宝截屏后点「分享 → FreeMyFinance」或选图，纯本地离线不联网',
+                                  style: TextStyle(
+                                    color: c.muted,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        child: SegmentedButton<ScreenshotEngine>(
+                          segments: const [
+                            ButtonSegment(
+                              value: ScreenshotEngine.localOcr,
+                              icon: Icon(Icons.offline_bolt_outlined, size: 16),
+                              label: Text('本地 OCR'),
+                            ),
+                            ButtonSegment(
+                              value: ScreenshotEngine.ai,
+                              icon: Icon(Icons.auto_awesome_outlined, size: 16),
+                              label: Text('AI 识别'),
+                            ),
+                          ],
+                          selected: {_engine},
+                          onSelectionChanged: (v) => _setEngine(v.first),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: _recognizingOcr
+                              ? null
+                              : _pickAndRecognizeScreenshot,
+                          icon: _recognizingOcr
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Icon(Icons.photo_library_outlined),
+                          label: Text(
+                            _recognizingOcr
+                                ? (_engine == ScreenshotEngine.ai
+                                      ? '正在 AI 识别截图...'
+                                      : '正在本地识别截图...')
+                                : '选择账单截图识别',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
                 if (!_bridge.isSupported)
                   _card(
                     context,
@@ -465,15 +962,41 @@ class _AutoCapturePageState extends State<AutoCapturePage>
                         const Divider(height: 16),
                         ListTile(
                           contentPadding: EdgeInsets.zero,
-                          title: const Text('系统通知使用权'),
+                          title: const Text('支付页识别（无障碍服务，推荐）'),
                           subtitle: Text(
-                            _permissionGranted ? '已授权，可接收支付通知' : '未授权，点击前往系统设置开启',
+                            _accessibilityGranted
+                                ? '已开启，微信/支付宝支付成功页与账单详情页即时捕获'
+                                : '未开启，微信/支付宝前台付款时无系统通知，必须开启此项',
+                          ),
+                          trailing: FilledButton.tonal(
+                            onPressed: _bridge.openAccessibilitySettings,
+                            child: Text(_accessibilityGranted ? '去管理' : '去开启'),
+                          ),
+                        ),
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('系统通知使用权（后台补充）'),
+                          subtitle: Text(
+                            _permissionGranted ? '已授权，可接收后台支付与收款推送' : '未授权，点击前往系统设置开启',
                           ),
                           trailing: FilledButton.tonal(
                             onPressed: _bridge.openNotificationListenerSettings,
                             child: Text(_permissionGranted ? '去管理' : '去开启'),
                           ),
                         ),
+                        if (!_postNotificationGranted)
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('应用通知权限'),
+                            subtitle: const Text('用于捕获账单后弹出“点击确认入账”快捷提醒'),
+                            trailing: TextButton(
+                              onPressed: () async {
+                                await _bridge.requestPostNotificationPermission();
+                                await _refresh();
+                              },
+                              child: const Text('允许'),
+                            ),
+                          ),
                         ListTile(
                           contentPadding: EdgeInsets.zero,
                           title: const Text('后台保活（防杀后台）'),
@@ -534,20 +1057,30 @@ class _AutoCapturePageState extends State<AutoCapturePage>
                     const SizedBox(height: 12),
                   ],
                 const SizedBox(height: 16),
-                Text(
-                  '已学习的商户规则 (${_rules.length})',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                    color: c.ink,
-                  ),
+                Row(
+                  children: [
+                    Text(
+                      '分类记忆规则 (${_rules.length})',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: c.ink,
+                      ),
+                    ),
+                    const Spacer(),
+                    TextButton.icon(
+                      onPressed: () => _showRuleEditorDialog(),
+                      icon: const Icon(Icons.add, size: 18),
+                      label: const Text('添加规则'),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 8),
                 if (_rules.isEmpty)
                   _card(
                     context,
                     child: Text(
-                      '确认一笔待入账账单后，会自动记住该商户对应的分类与账户，下次自动预填。',
+                      '确认入账时会自动记住商户对应的分类与账户；你也可以点右上角“添加规则”自定义关键词匹配。',
                       style: TextStyle(color: c.muted, fontSize: 13),
                     ),
                   )
@@ -559,6 +1092,7 @@ class _AutoCapturePageState extends State<AutoCapturePage>
                         for (final rule in _rules.values)
                           ListTile(
                             contentPadding: EdgeInsets.zero,
+                            onTap: () => _showRuleEditorDialog(existing: rule),
                             title: Text(
                               rule.merchant,
                               style: const TextStyle(
@@ -566,7 +1100,7 @@ class _AutoCapturePageState extends State<AutoCapturePage>
                               ),
                             ),
                             subtitle: Text(
-                              '${rule.income ? '收入' : '支出'} · ${rule.category} · ${_accountName(rule.accountId)}',
+                              '${rule.income ? '收入' : '支出'} · ${rule.category} · ${_accountName(rule.accountId)}（点击编辑）',
                             ),
                             trailing: IconButton(
                               tooltip: '删除规则',
@@ -580,6 +1114,34 @@ class _AutoCapturePageState extends State<AutoCapturePage>
                       ],
                     ),
                   ),
+                if (_debugLogs.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  Text(
+                    '最近捕获诊断 (${_debugLogs.length})',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: c.ink,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  _card(
+                    context,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (final line in _debugLogs.take(8))
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Text(
+                              line,
+                              style: TextStyle(color: c.muted, fontSize: 12),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
     );

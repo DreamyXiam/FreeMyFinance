@@ -133,11 +133,13 @@ class PaymentNotificationParser {
     '付款',
     '消费',
     '收款',
+    '收钱',
     '扣款',
     '到账',
     '支出',
     '收入',
     '转账',
+    '红包',
     '退款',
     '花呗',
     '余额宝',
@@ -195,6 +197,7 @@ class PaymentNotificationParser {
     final income = _detectIncome(combined);
     final merchant = _extractMerchant(combined, source);
     final paymentMethod = _extractPaymentMethod(combined, source);
+    final billDate = _extractDate(combined, raw.postTime);
 
     return ParsedPayment(
       id: raw.id.isEmpty ? raw.postTime.microsecondsSinceEpoch.toString() : raw.id,
@@ -205,8 +208,26 @@ class PaymentNotificationParser {
       paymentMethod: paymentMethod,
       rawTitle: raw.title,
       rawText: raw.text,
-      capturedAt: raw.postTime,
+      capturedAt: billDate,
     );
+  }
+
+  static DateTime _extractDate(String text, DateTime fallback) {
+    final full = RegExp(
+      r'(20\d{2})[-/年](\d{1,2})[-/月](\d{1,2})日?(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?',
+    ).firstMatch(text);
+    if (full != null) {
+      final y = int.parse(full.group(1)!);
+      final m = int.parse(full.group(2)!);
+      final d = int.parse(full.group(3)!);
+      final h = full.group(4) == null ? 12 : int.parse(full.group(4)!);
+      final min = full.group(5) == null ? 0 : int.parse(full.group(5)!);
+      final sec = full.group(6) == null ? 0 : int.parse(full.group(6)!);
+      if (m >= 1 && m <= 12 && d >= 1 && d <= 31 && h <= 23 && min <= 59) {
+        return DateTime(y, m, d, h, min, sec);
+      }
+    }
+    return fallback;
   }
 
   static int? _extractCents(String text) {
@@ -266,38 +287,69 @@ class PaymentNotificationParser {
     final fallback = availableCategories.isNotEmpty
         ? availableCategories.last
         : (income ? '其他收入' : '其他支出');
+    final text = '$merchant $rawText'.toLowerCase();
+
+    // 1. Direct match against user's own category names (longest first, excluding generic "其他*").
+    final customSorted = availableCategories
+        .where((c) => c.length >= 2 && !c.startsWith('其他') && !c.startsWith('未分类'))
+        .toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    for (final cat in customSorted) {
+      if (text.contains(cat.toLowerCase())) return cat;
+    }
+
     if (income) {
-      if (availableCategories.contains('转入') &&
-          ('$merchant $rawText').contains('转账')) {
-        return '转入';
+      const incomeMap = <String, List<String>>{
+        '工资': ['工资', '薪资', '发薪', '薪酬', '代发'],
+        '奖金': ['奖金', '绩效', '年终', '报销', '补贴', '津贴', '红包'],
+        '转入': ['转账', '收钱', '收款', '退款', '退还', '零钱通', '余额宝'],
+      };
+      for (final entry in incomeMap.entries) {
+        if (availableCategories.contains(entry.key) &&
+            entry.value.any(text.contains)) {
+          return entry.key;
+        }
       }
       return availableCategories.contains('其他收入') ? '其他收入' : fallback;
     }
-    final text = '$merchant $rawText'.toLowerCase();
+
+    // 2. Expanded built-in Chinese merchant & scenario dictionary.
     const keywordMap = <String, List<String>>{
       '餐饮': [
-        '美团',
-        '饿了么',
-        '星巴克',
-        '瑞幸',
-        '麦当劳',
-        '肯德基',
-        '霸王茶姬',
-        '喜茶',
-        '蜜雪',
-        '餐',
-        '饭',
-        '面',
-        '咖啡',
-        '奶茶',
-        '烧烤',
-        '火锅',
+        '美团外卖', '饿了么', '美团', '星巴克', '瑞幸', '库迪', 'luckin', '古茗', '茶百道',
+        '一点点', '沪上阿姨', '奈雪', '霸王茶姬', '喜茶', '蜜雪', '茶颜', '麦当劳', '肯德基',
+        'kfc', '汉堡王', '塔斯汀', '华莱士', '必胜客', '海底捞', '萨莉亚', '杨国福', '张亮',
+        '沙县', '拉面', '牛肉面', '米线', '螺蛳粉', '麻辣烫', '包子', '早餐', '食堂', '餐厅',
+        '饭店', '酒楼', '烧烤', '烤肉', '烤鱼', '火锅', '日料', '寿司', '炸鸡', '披萨',
+        '甜品', '蛋糕', '面包', '烘焙', '咖啡', '奶茶', '果茶', '饮品', '水果', '生鲜',
+        '菜市场', '买菜', '叮咚', '朴朴', '小象超市', '餐', '饭', '面',
       ],
-      '交通': ['滴滴', '高德', '地铁', '公交', '12306', '铁路', '打车', '停车', '加油', '充电', '高速'],
-      '购物': ['淘宝', '天猫', '京东', '拼多多', '超市', '便利店', '7-11', '罗森', '全家', '山姆', '盒马'],
-      '住房': ['房租', '物业', '水费', '电费', '燃气', '宽带'],
-      '医疗': ['医院', '药房', '药店', '诊所', '体检'],
-      '娱乐': ['电影', '影院', 'steam', '游戏', '会员', '音乐', '视频', 'ktv'],
+      '交通': [
+        '滴滴', '高德打车', '高德', '曹操', 't3出行', '享道', '哈啰', '青桔', '美团单车',
+        '地铁', '公交', '乘车码', '一卡通', '羊城通', '岭南通', '交通卡', '12306', '铁路',
+        '高铁', '火车', '航旅', '航空', '机票', '携程', '去哪儿', '飞猪', '同程', '打车',
+        '出租车', '网约车', '停车', '泊车', 'etc', '高速', '过路费', '中石化', '中石油',
+        '壳牌', '加油', '充电', '特来电', '星星充电', '蔚来', '小鹏', '特斯拉',
+      ],
+      '购物': [
+        '淘宝', '天猫', '京东', '拼多多', '抖音商城', '小红书', '得物', '唯品会', '亚马逊',
+        '小米', 'apple', '苹果', '华为', '名创优品', '屈臣氏', '无印良品', '优衣库',
+        '迪卡侬', '宜家', '山姆', '盒马', '永辉', '沃尔玛', '大润发', '华润万家', '胖东来',
+        '便利店', '7-11', '罗森', '全家', '美宜佳', '超市', '百货', '商城', '旗舰店', '专卖店',
+      ],
+      '住房': [
+        '房租', '租金', '自如', '贝壳', '链家', '物业', '水费', '电费', '电网', '燃气',
+        '天然气', '供暖', '暖气', '宽带', '话费', '中国移动', '中国联通', '中国电信',
+      ],
+      '医疗': [
+        '医院', '诊所', '口腔', '牙科', '眼科', '体检', '药房', '药店', '大药房',
+        '叮当快药', '老百姓', '益丰', '一心堂', '海王星辰', '医保', '挂号',
+      ],
+      '娱乐': [
+        '电影', '影院', '猫眼', '淘票票', '大麦', '演出', '门票', '景点', '酒店', '民宿',
+        'steam', '腾讯视频', '爱奇艺', '优酷', '哔哩哔哩', 'b站', '网易云', 'qq音乐',
+        'spotify', 'ktv', '剧本杀', '密室', '网吧', '健身', '游泳', '台球', '游戏', '会员',
+      ],
     };
     for (final entry in keywordMap.entries) {
       if (availableCategories.contains(entry.key) &&
@@ -336,9 +388,13 @@ class CaptureRuleStore {
     }
   }
 
-  Future<void> saveRule(LearnedCaptureRule rule) async {
-    final key = _normalizeKey(rule.merchant);
-    if (key.isEmpty || key == '微信支付' || key == '支付宝') return;
+  Future<void> saveRule(
+    LearnedCaptureRule rule, {
+    bool allowGeneric = false,
+  }) async {
+    final key = normalizeMerchantKey(rule.merchant);
+    if (key.isEmpty) return;
+    if (!allowGeneric && (key == '微信支付' || key == '支付宝')) return;
     final all = await loadAll();
     all[key] = rule;
     final prefs = await SharedPreferences.getInstance();
@@ -349,7 +405,7 @@ class CaptureRuleStore {
   }
 
   Future<void> deleteRule(String merchant) async {
-    final key = _normalizeKey(merchant);
+    final key = normalizeMerchantKey(merchant);
     final all = await loadAll();
     if (all.remove(key) == null) return;
     final prefs = await SharedPreferences.getInstance();
@@ -359,31 +415,126 @@ class CaptureRuleStore {
     );
   }
 
-  static String _normalizeKey(String merchant) =>
-      merchant.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '');
+  static String normalizeMerchantKey(String merchant) {
+    var s = merchant.trim().toLowerCase();
+    // Strip branch/store suffixes like "(万象城店)", "（朝阳店）", "有限公司" for better matching.
+    s = s.replaceAll(RegExp(r'[（(][^）)]{1,20}[）)]'), '');
+    s = s.replaceAll(
+      RegExp(r'(?:有限责任公司|有限公司|个体工商户|分店|旗舰店|专卖店)$'),
+      '',
+    );
+    return s.replaceAll(RegExp(r'[\s\-_·]+'), '');
+  }
+
+  static bool isDuplicateInLedger(ParsedPayment payment, Ledger ledger) {
+    final targetKey = normalizeMerchantKey(payment.merchant);
+    for (final e in ledger.entries) {
+      if (e.transferId.isNotEmpty) continue;
+      if (e.cents != payment.cents || e.income != payment.income) continue;
+      final sameDay =
+          e.date.year == payment.capturedAt.year &&
+          e.date.month == payment.capturedAt.month &&
+          e.date.day == payment.capturedAt.day;
+      if (!sameDay) continue;
+      final entryKey = normalizeMerchantKey(e.note);
+      final sameMerchant =
+          targetKey.isNotEmpty &&
+          entryKey.isNotEmpty &&
+          (entryKey == targetKey ||
+              (targetKey.length >= 2 &&
+                  entryKey.length >= 2 &&
+                  (entryKey.contains(targetKey) ||
+                      targetKey.contains(entryKey))));
+      final closeTime =
+          e.date.difference(payment.capturedAt).abs() <=
+          const Duration(minutes: 2);
+      if (sameMerchant || closeTime) return true;
+    }
+    return false;
+  }
+
+  LearnedCaptureRule? _findMatchingRule(
+    String merchant,
+    bool income,
+    Map<String, LearnedCaptureRule> rules,
+  ) {
+    final key = normalizeMerchantKey(merchant);
+    if (key.isEmpty) return null;
+    final exact = rules[key];
+    if (exact != null && exact.income == income) return exact;
+
+    LearnedCaptureRule? best;
+    var bestScore = 0;
+    for (final entry in rules.entries) {
+      final rule = entry.value;
+      if (rule.income != income) continue;
+      final ruleKey = normalizeMerchantKey(rule.merchant);
+      if (ruleKey.length < 2) continue;
+      if (key.contains(ruleKey) || ruleKey.contains(key)) {
+        final score = ruleKey.length < key.length ? ruleKey.length : key.length;
+        if (score > bestScore) {
+          bestScore = score;
+          best = rule;
+        }
+      }
+    }
+    return best;
+  }
+
+  Entry? _findHistoryMatch(ParsedPayment payment, Ledger ledger) {
+    final key = normalizeMerchantKey(payment.merchant);
+    if (key.length < 2 || key == '微信支付' || key == '支付宝') return null;
+    Entry? best;
+    var bestScore = 0;
+    for (final entry in ledger.entries.reversed) {
+      if (entry.transferId.isNotEmpty || entry.income != payment.income) {
+        continue;
+      }
+      final noteKey = normalizeMerchantKey(entry.note);
+      if (noteKey.length < 2) continue;
+      if (noteKey == key) return entry;
+      if (key.contains(noteKey) || noteKey.contains(key)) {
+        final score = noteKey.length < key.length ? noteKey.length : key.length;
+        if (score > bestScore) {
+          bestScore = score;
+          best = entry;
+        }
+      }
+    }
+    return best;
+  }
 
   SuggestedCapture suggest(
     ParsedPayment payment,
     Ledger ledger,
     Map<String, LearnedCaptureRule> rules,
   ) {
-    final key = _normalizeKey(payment.merchant);
-    final learned = rules[key];
     final categories = ledger.categoriesFor(payment.income);
+    final learned = _findMatchingRule(payment.merchant, payment.income, rules);
 
-    String? matchedAccountId;
-    if (learned != null &&
-        ledger.accounts.any((a) => a.id == learned.accountId)) {
-      matchedAccountId = learned.accountId;
-    } else {
-      matchedAccountId = _matchAccount(payment, ledger.accounts);
-    }
-
-    if (learned != null && learned.income == payment.income) {
+    if (learned != null && categories.contains(learned.category)) {
+      final accountId = ledger.accounts.any((a) => a.id == learned.accountId)
+          ? learned.accountId
+          : _matchAccount(payment, ledger.accounts);
       return SuggestedCapture(
         payment: payment,
         category: learned.category,
-        accountId: matchedAccountId,
+        accountId: accountId,
+        matchedRule: true,
+      );
+    }
+
+    // Fallback to learning from user's own historical ledger entries!
+    final historyMatch = _findHistoryMatch(payment, ledger);
+    if (historyMatch != null && categories.contains(historyMatch.category)) {
+      final accountId =
+          ledger.accounts.any((a) => a.id == historyMatch.accountId)
+          ? historyMatch.accountId
+          : _matchAccount(payment, ledger.accounts);
+      return SuggestedCapture(
+        payment: payment,
+        category: historyMatch.category,
+        accountId: accountId,
         matchedRule: true,
       );
     }
@@ -397,7 +548,7 @@ class CaptureRuleStore {
     return SuggestedCapture(
       payment: payment,
       category: category,
-      accountId: matchedAccountId,
+      accountId: _matchAccount(payment, ledger.accounts),
       matchedRule: false,
     );
   }
@@ -420,10 +571,78 @@ class CaptureRuleStore {
   }
 }
 
+class NotificationAction {
+  final String action;
+  final String captureId;
+  const NotificationAction({required this.action, required this.captureId});
+}
+
 class AutoCaptureBridge {
   static const channel = MethodChannel(
     'org.freemyfinance.free_my_finance/auto_capture',
   );
+
+  void setChannelHandlers({
+    void Function(NotificationAction action)? onAction,
+    void Function(String imagePath)? onSharedImage,
+  }) {
+    if (!isSupported) return;
+    if (onAction == null && onSharedImage == null) {
+      channel.setMethodCallHandler(null);
+      return;
+    }
+    channel.setMethodCallHandler((call) async {
+      if (call.method == 'onNotificationAction' &&
+          call.arguments is Map &&
+          onAction != null) {
+        final map = call.arguments as Map<dynamic, dynamic>;
+        final action = (map['action'] as String? ?? '').trim();
+        final id = (map['id'] as String? ?? '').trim();
+        if (action.isNotEmpty) {
+          onAction(NotificationAction(action: action, captureId: id));
+        }
+      } else if (call.method == 'onSharedImage' &&
+          call.arguments is String &&
+          onSharedImage != null) {
+        final path = (call.arguments as String).trim();
+        if (path.isNotEmpty) onSharedImage(path);
+      }
+    });
+  }
+
+  Future<String?> consumeSharedImage() async {
+    if (!isSupported) return null;
+    try {
+      final path = await channel.invokeMethod<String>('consumeSharedImage');
+      return (path == null || path.trim().isEmpty) ? null : path.trim();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<List<String>> ocrImage(String path) async {
+    if (!isSupported) return const [];
+    final raw = await channel.invokeListMethod<String>('ocrImage', {
+      'path': path,
+    });
+    return raw ?? const [];
+  }
+
+  Future<NotificationAction?> consumePendingAction() async {
+    if (!isSupported) return null;
+    try {
+      final raw = await channel.invokeMapMethod<dynamic, dynamic>(
+        'consumePendingAction',
+      );
+      if (raw == null) return null;
+      final action = (raw['action'] as String? ?? '').trim();
+      final id = (raw['id'] as String? ?? '').trim();
+      if (action.isEmpty) return null;
+      return NotificationAction(action: action, captureId: id);
+    } catch (_) {
+      return null;
+    }
+  }
 
   bool get isSupported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -440,6 +659,36 @@ class AutoCaptureBridge {
   Future<void> openNotificationListenerSettings() async {
     if (!isSupported) return;
     await channel.invokeMethod<void>('openNotificationListenerSettings');
+  }
+
+  Future<bool> isAccessibilityGranted() async {
+    if (!isSupported) return false;
+    try {
+      return await channel.invokeMethod<bool>('isAccessibilityGranted') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> openAccessibilitySettings() async {
+    if (!isSupported) return;
+    await channel.invokeMethod<void>('openAccessibilitySettings');
+  }
+
+  Future<bool> isPostNotificationGranted() async {
+    if (!isSupported) return false;
+    try {
+      return await channel.invokeMethod<bool>('isPostNotificationGranted') ??
+          true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<void> requestPostNotificationPermission() async {
+    if (!isSupported) return;
+    await channel.invokeMethod<void>('requestPostNotificationPermission');
   }
 
   Future<void> openBatteryOptimizationSettings() async {
@@ -500,5 +749,15 @@ class AutoCaptureBridge {
   Future<void> clearPending() async {
     if (!isSupported) return;
     await channel.invokeMethod<void>('clearPendingCaptures');
+  }
+
+  Future<List<String>> getDebugLogs() async {
+    if (!isSupported) return const [];
+    try {
+      final raw = await channel.invokeListMethod<String>('getDebugLogs');
+      return raw ?? const [];
+    } catch (_) {
+      return const [];
+    }
   }
 }

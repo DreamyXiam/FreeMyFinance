@@ -325,7 +325,8 @@ class Ledger extends ChangeNotifier {
         .map((e) => e.category),
     ...rules.where((r) => r.income == income).map((r) => r.category),
   }.toList();
-  final LedgerStore _store;
+  final LedgerStore? _store;
+  bool get isDemo => _store == null;
   final List<Account> accounts;
   final List<Entry> entries;
   int monthlyBudgetCents;
@@ -368,6 +369,35 @@ class Ledger extends ChangeNotifier {
          true,
        ),
        manualRates = rates ?? {};
+
+  factory Ledger.inMemory({
+    List<Account>? accounts,
+    List<Entry>? entries,
+    int monthlyBudgetCents = 0,
+    List<Recurring>? recurring,
+    Map<String, int>? manualRates,
+    DateTime? ratesUpdatedAt,
+    String rateSource = 'manual',
+    String? rateProviderTime,
+    List<String>? expenseCategories,
+    List<String>? incomeCategories,
+    String aiPrompt = defaultAiAnalysisPrompt,
+    List<AiAnalysisRecord>? aiHistory,
+  }) => Ledger._(
+    null,
+    [...?accounts],
+    [...?entries],
+    monthlyBudgetCents,
+    recurring == null ? [] : [...recurring],
+    manualRates == null ? {} : {...manualRates},
+    ratesUpdatedAt,
+    rateSource,
+    rateProviderTime,
+    expenseCategories == null ? null : [...expenseCategories],
+    incomeCategories == null ? null : [...incomeCategories],
+    aiPrompt,
+    aiHistory == null ? [] : [...aiHistory],
+  );
   static Future<Ledger> load({KeyVault? vault}) async {
     final p = await SharedPreferences.getInstance();
     final store = LedgerStore(p, vault ?? DeviceKeyVault());
@@ -424,27 +454,29 @@ class Ledger extends ChangeNotifier {
         rules ?? recurring,
         true,
       );
-      await _store.write(
-        jsonEncode({
-          'accounts': nextAccounts.map((a) => a.toJson()).toList(),
-          'entries': nextEntries.map((e) => e.toJson()).toList(),
-          'expenseCategories': nextExpenses,
-          'incomeCategories': nextIncomes,
-          'aiPrompt': prompt ?? aiPrompt,
-          'aiHistory': (history ?? aiHistory).map((r) => r.toJson()).toList(),
-          'monthlyBudgetCents': budget ?? monthlyBudgetCents,
-          'recurring': (rules ?? recurring).map((r) => r.toJson()).toList(),
-          'manualRates': rates ?? manualRates,
-          'rateSource': rates == null
-              ? rateSource
-              : (nextRateSource ?? 'manual'),
-          'rateProviderTime': rates == null
-              ? rateProviderTime
-              : nextProviderTime,
-          'ratesUpdatedAt': (rates == null ? ratesUpdatedAt : ratesDate)
-              ?.toIso8601String(),
-        }),
-      );
+      if (_store != null) {
+        await _store.write(
+          jsonEncode({
+            'accounts': nextAccounts.map((a) => a.toJson()).toList(),
+            'entries': nextEntries.map((e) => e.toJson()).toList(),
+            'expenseCategories': nextExpenses,
+            'incomeCategories': nextIncomes,
+            'aiPrompt': prompt ?? aiPrompt,
+            'aiHistory': (history ?? aiHistory).map((r) => r.toJson()).toList(),
+            'monthlyBudgetCents': budget ?? monthlyBudgetCents,
+            'recurring': (rules ?? recurring).map((r) => r.toJson()).toList(),
+            'manualRates': rates ?? manualRates,
+            'rateSource': rates == null
+                ? rateSource
+                : (nextRateSource ?? 'manual'),
+            'rateProviderTime': rates == null
+                ? rateProviderTime
+                : nextProviderTime,
+            'ratesUpdatedAt': (rates == null ? ratesUpdatedAt : ratesDate)
+                ?.toIso8601String(),
+          }),
+        );
+      }
       monthlyBudgetCents = budget ?? monthlyBudgetCents;
       aiPrompt = prompt ?? aiPrompt;
       if (history != null) {
@@ -483,8 +515,10 @@ class Ledger extends ChangeNotifier {
     }
   }
 
-  bool get localEncryptionEnabled => _store.encryptionVerified;
+  bool get localEncryptionEnabled => _store?.encryptionVerified ?? false;
   Future<void> enableLocalEncryption() async {
+    final store = _store;
+    if (store == null) throw StateError('演示模式下不支持修改本地加密设置');
     if (_saving) throw StateError('已有操作正在保存，请重试');
     _saving = true;
     try {
@@ -502,7 +536,7 @@ class Ledger extends ChangeNotifier {
         'rateProviderTime': rateProviderTime,
         'ratesUpdatedAt': ratesUpdatedAt?.toIso8601String(),
       });
-      await _store.enable(raw);
+      await store.enable(raw);
       notifyListeners();
     } finally {
       _saving = false;
@@ -1101,6 +1135,19 @@ class Ledger extends ChangeNotifier {
     if (target < 0 || target >= accounts.length) return;
     final ordered = [...accounts];
     ordered.insert(target, ordered.removeAt(index));
+    await _commit(ordered, [...entries]);
+  }
+
+  Future<void> reorderAccount(int oldIndex, int newIndex) async {
+    if (oldIndex < 0 ||
+        oldIndex >= accounts.length ||
+        newIndex < 0 ||
+        newIndex >= accounts.length ||
+        oldIndex == newIndex) {
+      return;
+    }
+    final ordered = [...accounts];
+    ordered.insert(newIndex, ordered.removeAt(oldIndex));
     await _commit(ordered, [...entries]);
   }
 

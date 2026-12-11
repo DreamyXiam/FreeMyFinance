@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-const appVersion = '1.0.3';
+const appVersion = '1.0.4';
 
 enum UpdateSource { github, markdown }
 

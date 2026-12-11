@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'ai_usage.dart';
 import 'reports.dart';
 
 class AiAnalysisException implements Exception {
@@ -86,6 +87,7 @@ class AiAnalysisService {
     try {
       final body =
           jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      await const AiUsageStore().recordFromResponseBody(body);
       final choices = body['choices'] as List;
       final content =
           (choices.first as Map<String, dynamic>)['message']['content']

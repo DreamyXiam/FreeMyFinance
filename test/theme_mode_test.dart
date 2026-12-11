@@ -38,6 +38,8 @@ void main() {
     final context = t.element(find.byWidget(scaffold));
     expect(Theme.of(context).brightness, Brightness.dark);
     expect(Theme.of(context).scaffoldBackgroundColor, BeColors.dark.background);
+    final appBar = t.widget<AppBar>(find.byType(AppBar).first);
+    expect(appBar.backgroundColor, BeColors.dark.background);
   });
 
   testWidgets('ThemeSettingsPage updates ThemeController mode', (t) async {

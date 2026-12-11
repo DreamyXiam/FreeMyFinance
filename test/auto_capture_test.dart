@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:free_my_finance/auto_capture.dart';
 import 'package:free_my_finance/auto_capture_page.dart';
 import 'package:free_my_finance/ledger.dart';
+import 'package:free_my_finance/screenshot_capture.dart';
 
 class _FakeAutoCaptureBridge extends AutoCaptureBridge {
   bool granted = true;
@@ -19,6 +20,12 @@ class _FakeAutoCaptureBridge extends AutoCaptureBridge {
 
   @override
   Future<bool> isPermissionGranted() async => granted;
+
+  @override
+  Future<bool> isAccessibilityGranted() async => true;
+
+  @override
+  Future<bool> isPostNotificationGranted() async => true;
 
   @override
   Future<bool> isEnabled() async => enabled;
@@ -36,6 +43,9 @@ class _FakeAutoCaptureBridge extends AutoCaptureBridge {
 
   @override
   Future<void> clearPending() async => queue.clear();
+
+  @override
+  Future<List<String>> getDebugLogs() async => const [];
 }
 
 void main() {
@@ -87,7 +97,7 @@ void main() {
         id: 'a1',
         packageName: 'com.eg.android.AlipayGphone',
         title: '支付宝通知',
-        text: '通过招商银行信用卡(1234)向美团外卖付款28.50元，收款方：美团外卖',
+        text: '通过招商银行信用卡(1234)向美团外卖付款28.50元，收款方：美团外卖，支付时间 2026-12-08 14:22:10',
         postTime: DateTime(2026, 12, 11, 12, 15),
       ),
     );
@@ -97,6 +107,7 @@ void main() {
     expect(alipay.income, isFalse);
     expect(alipay.merchant, '美团外卖');
     expect(alipay.paymentMethod, '招商银行信用卡(1234)');
+    expect(alipay.capturedAt, DateTime(2026, 12, 8, 14, 22, 10));
 
     final promo = PaymentNotificationParser.parse(
       RawCapturedNotification(
@@ -144,9 +155,63 @@ void main() {
     expect(learned.matchedRule, isTrue);
     expect(learned.category, '餐饮');
     expect(learned.accountId, 'cc');
+
+    // Fuzzy branch-suffix match ("楼下便利店(万象城店)" matches learned "楼下便利店").
+    final branchPayment = PaymentNotificationParser.parse(
+      RawCapturedNotification(
+        id: 'r2',
+        packageName: 'com.tencent.mm',
+        title: '微信支付',
+        text: '你已向楼下便利店(万象城店)付款18.00元',
+        postTime: DateTime(2026, 12, 11, 14, 30),
+      ),
+    )!;
+    final branchSuggested = store.suggest(
+      branchPayment,
+      ledger,
+      await store.loadAll(),
+    );
+    expect(branchSuggested.matchedRule, isTrue);
+    expect(branchSuggested.category, '餐饮');
+    expect(branchSuggested.accountId, 'cc');
+
+    // Learns automatically from user's historical ledger entries even without explicit rule.
+    await ledger.addCategory('咖啡', income: false);
+    await ledger.addEntry(
+      Entry(
+        id: 'hist-1',
+        accountId: 'cc',
+        cents: 2200,
+        income: false,
+        category: '咖啡',
+        note: '瑞幸咖啡',
+        date: DateTime(2026, 12, 10),
+      ),
+    );
+    final historyPayment = PaymentNotificationParser.parse(
+      RawCapturedNotification(
+        id: 'r3',
+        packageName: 'com.eg.android.AlipayGphone',
+        title: '支付宝通知',
+        text: '你已向瑞幸咖啡(科技园店)付款19.90元',
+        postTime: DateTime(2026, 12, 11, 15, 0),
+      ),
+    )!;
+    final historySuggested = store.suggest(
+      historyPayment,
+      ledger,
+      await store.loadAll(),
+    );
+    expect(historySuggested.matchedRule, isTrue);
+    expect(historySuggested.category, '咖啡');
+    expect(historySuggested.accountId, 'cc');
   });
 
   testWidgets('AutoCapturePage confirms pending capture into ledger and learns rule', (t) async {
+    t.view.physicalSize = const Size(420, 1200);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
     SharedPreferences.setMockInitialValues({});
     final ledger = await Ledger.load();
     await ledger.addAccount(Account(id: 'wx', name: '微信零钱', openingCents: 10000));
@@ -174,6 +239,7 @@ void main() {
     expect(find.text('星巴克'), findsOneWidget);
     expect(find.text('-¥ 32.50'), findsOneWidget);
 
+    await t.ensureVisible(find.text('确认入账'));
     await t.tap(find.text('确认入账'));
     await t.pumpAndSettle();
 
@@ -182,6 +248,109 @@ void main() {
     expect(ledger.entries.first.category, '餐饮');
     expect(ledger.balance('wx'), 6750);
     expect(find.text('待确认账单 (0)'), findsOneWidget);
-    expect(find.text('已学习的商户规则 (1)'), findsOneWidget);
+    expect(find.text('分类记忆规则 (1)'), findsOneWidget);
+
+    // Same merchant + amount + date is automatically detected as duplicate.
+    final duplicate = PaymentNotificationParser.parse(
+      RawCapturedNotification(
+        id: 'cap-dup',
+        packageName: 'com.tencent.mm',
+        title: '微信支付',
+        text: '你已向星巴克付款32.50元（零钱）',
+        postTime: DateTime(2026, 12, 11, 15, 0),
+      ),
+    )!;
+    expect(CaptureRuleStore.isDuplicateInLedger(duplicate, ledger), isTrue);
+  });
+
+  test('LocalOcrBillParser parses WeChat detail, red packet, and multi-row bill list', () {
+    final wechatDetail = LocalOcrBillParser.parseLines([
+      '全部账单',
+      '星巴克咖啡',
+      '-32.50',
+      '当前状态',
+      '支付成功',
+      '支付时间',
+      '2026-12-08 14:22:10',
+      '支付方式',
+      '零钱',
+      '交易单号',
+      '42000020261208123456',
+    ], now: DateTime(2026, 12, 11));
+    expect(wechatDetail.length, 1);
+    expect(wechatDetail.first.source, CaptureSource.wechat);
+    expect(wechatDetail.first.cents, 3250);
+    expect(wechatDetail.first.income, isFalse);
+    expect(wechatDetail.first.merchant, '星巴克咖啡');
+    expect(wechatDetail.first.capturedAt, DateTime(2026, 12, 8, 14, 22, 10));
+
+    final redPacket = LocalOcrBillParser.parseLines([
+      '张三的红包',
+      '恭喜发财，大吉大利',
+      '8.88',
+      '元',
+      '已存入零钱，可直接消费',
+    ], now: DateTime(2026, 12, 11, 20, 0));
+    expect(redPacket.length, 1);
+    expect(redPacket.first.cents, 888);
+    expect(redPacket.first.income, isTrue);
+    expect(redPacket.first.merchant, '张三红包');
+
+    final multi = LocalOcrBillParser.parseLines([
+      '2026年12月',
+      '美团外卖',
+      '-28.50',
+      '12月8日 12:15',
+      '滴滴出行',
+      '-16.00',
+      '12月8日 09:05',
+      '收到转账',
+      '+100.00',
+      '12月7日 18:30',
+    ], now: DateTime(2026, 12, 11));
+    expect(multi.length, 3);
+    expect(multi[0].cents, 2850);
+    expect(multi[0].merchant, '美团外卖');
+    expect(multi[1].cents, 1600);
+    expect(multi[2].income, isTrue);
+    expect(multi[2].cents, 10000);
+
+    // Same-row merged 2-column WeChat OCR lines + OCR misreading '-' as '一'.
+    final mergedWechat = LocalOcrBillParser.parseLines([
+      '21:53 5G 80%',
+      '全部账单',
+      '扫二维码付款-给楼下早餐店',
+      '一12.50',
+      '当前状态 支付成功',
+      '支付时间 2026年12月08日 08:15:00',
+      '支付方式 零钱',
+    ], now: DateTime(2026, 12, 11));
+    expect(mergedWechat.length, 1);
+    expect(mergedWechat.first.merchant, '楼下早餐店');
+    expect(mergedWechat.first.cents, 1250);
+    expect(mergedWechat.first.income, isFalse);
+    expect(mergedWechat.first.capturedAt, DateTime(2026, 12, 8, 8, 15, 0));
+  });
+
+  test('preferredScreenshotEngine and AiScreenshotRecognizer parse JSON output', () {
+    expect(preferredScreenshotEngine(null), ScreenshotEngine.localOcr);
+    expect(preferredScreenshotEngine('ai'), ScreenshotEngine.ai);
+
+    final parsed = AiScreenshotRecognizer.parseModelOutput('''
+```json
+{"items":[
+  {"source":"wechat","amount":"32.50","income":false,"merchant":"星巴克","payment_method":"零钱","date":"2026-12-08 14:22"},
+  {"source":"alipay","amount":"100.00","income":true,"merchant":"张三","payment_method":"余额","date":"2026-12-09 09:00"}
+]}
+```
+''', now: DateTime(2026, 12, 11));
+    expect(parsed.length, 2);
+    expect(parsed[0].source, CaptureSource.wechat);
+    expect(parsed[0].cents, 3250);
+    expect(parsed[0].merchant, '星巴克');
+    expect(parsed[0].capturedAt, DateTime(2026, 12, 8, 14, 22));
+    expect(parsed[1].source, CaptureSource.alipay);
+    expect(parsed[1].income, isTrue);
+    expect(parsed[1].cents, 10000);
   });
 }

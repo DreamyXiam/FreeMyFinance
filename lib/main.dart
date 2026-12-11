@@ -32,6 +32,8 @@ import 'update_download.dart';
 import 'update_settings_page.dart';
 import 'auto_capture.dart';
 import 'auto_capture_page.dart';
+import 'christmas_easter_egg.dart';
+import 'demo_mode.dart';
 import 'theme_controller.dart';
 
 const navy = beInk, teal = beBlue, canvas = beBackground, ink = beInk;
@@ -281,7 +283,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final visitedTabs = <int>{0};
   bool _generating = false;
   bool _showAccountBalances = true;
-  int _pendingCaptures = 0;
+  Ledger? _demoLedger;
+  bool get _isDemoMode => _demoLedger != null;
+  List<ParsedPayment> _pendingCaptures = const [];
+  Map<String, LearnedCaptureRule> _captureRules = const {};
+  List<ParsedPayment> _savedRealPendingCaptures = const [];
+  Map<String, LearnedCaptureRule> _savedRealCaptureRules = const {};
   String search = '',
       accountFilter = '',
       categoryFilter = '',
@@ -290,31 +297,361 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   DateTime? dayFilter;
   final searchController = TextEditingController();
   final billController = ScrollController();
-  Ledger get ledger => widget.ledger;
+  final _autoCaptureBridge = AutoCaptureBridge();
+  Ledger get ledger => _demoLedger ?? widget.ledger;
   @override
   void initState() {
     super.initState();
     ledger.addListener(_update);
     WidgetsBinding.instance.addObserver(this);
     _loadBalanceVisibility();
+    _autoCaptureBridge.setChannelHandlers(
+      onAction: _handleAutoCaptureAction,
+      onSharedImage: _handleSharedImage,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _generateDueBills();
       _checkForUpdates();
       _refreshPendingCaptures();
+      _consumePendingNotificationAction();
+      _consumeSharedImage();
+      maybeAutoTriggerChristmas2026(context);
     });
   }
 
+  Future<void> _consumeSharedImage() async {
+    final path = await _autoCaptureBridge.consumeSharedImage();
+    if (path != null && mounted) {
+      _handleSharedImage(path);
+    }
+  }
+
+  Future<void> _handleSharedImage(String path) async {
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            AutoCapturePage(ledger: ledger, initialImagePath: path),
+      ),
+    );
+    await _refreshPendingCaptures();
+  }
+
+  Future<void> _consumePendingNotificationAction() async {
+    final action = await _autoCaptureBridge.consumePendingAction();
+    if (action != null && mounted) {
+      _handleAutoCaptureAction(action);
+    }
+  }
+
+  Future<void> _handleAutoCaptureAction(NotificationAction action) async {
+    if (!mounted) return;
+    if (action.action == 'confirm') {
+      final payments = await _autoCaptureBridge.getPendingPayments();
+      if (!mounted) return;
+      if (payments.isEmpty) {
+        await _refreshPendingCaptures();
+        return;
+      }
+      final payment = payments.firstWhere(
+        (p) => p.id == action.captureId,
+        orElse: () => payments.first,
+      );
+      if (CaptureRuleStore.isDuplicateInLedger(payment, ledger)) {
+        await _autoCaptureBridge.removePending(payment.id);
+        await _refreshPendingCaptures();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('该账单已存在，已自动去重跳过')),
+          );
+        }
+        return;
+      }
+      final ruleStore = CaptureRuleStore();
+      final rules = await ruleStore.loadAll();
+      final suggested = ruleStore.suggest(payment, ledger, rules);
+      if (suggested.accountId != null &&
+          ledger.accounts.any((a) => a.id == suggested.accountId)) {
+        try {
+          await ledger.addEntry(
+            Entry(
+              id: 'auto-${DateTime.now().microsecondsSinceEpoch}',
+              accountId: suggested.accountId!,
+              cents: payment.cents,
+              income: payment.income,
+              category: suggested.category,
+              note: payment.merchant,
+              date: payment.capturedAt,
+            ),
+          );
+          await ruleStore.saveRule(
+            LearnedCaptureRule(
+              merchant: payment.merchant,
+              category: suggested.category,
+              accountId: suggested.accountId!,
+              income: payment.income,
+            ),
+          );
+          await _autoCaptureBridge.removePending(payment.id);
+          await _refreshPendingCaptures();
+          if (mounted) {
+            final sign = payment.income ? '+' : '-';
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  '已直接记账：${payment.merchant} $sign¥${money(payment.cents)}（${suggested.category}）',
+                ),
+              ),
+            );
+          }
+          return;
+        } catch (_) {
+          // Fall through to open AutoCapturePage if direct save fails.
+        }
+      }
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => AutoCapturePage(ledger: ledger)),
+      );
+      await _refreshPendingCaptures();
+      return;
+    }
+
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AutoCapturePage(
+          ledger: ledger,
+          initialEditCaptureId:
+              action.action == 'edit' ? action.captureId : null,
+        ),
+      ),
+    );
+    await _refreshPendingCaptures();
+  }
+
+  void _toggleDemoMode() {
+    searchController.clear();
+    if (_isDemoMode) {
+      _demoLedger?.removeListener(_update);
+      _demoLedger = null;
+      widget.ledger.addListener(_update);
+      setState(() {
+        _pendingCaptures = _savedRealPendingCaptures;
+        _captureRules = _savedRealCaptureRules;
+        search = '';
+        accountFilter = '';
+        categoryFilter = '';
+        monthFilter = null;
+        dayFilter = null;
+        displayCurrency = 'CNY';
+        tab = 0;
+      });
+      _refreshPendingCaptures();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已退出演示模式，已恢复您的真实账本')),
+      );
+    } else {
+      widget.ledger.removeListener(_update);
+      final demo = createDemoLedger();
+      demo.addListener(_update);
+      setState(() {
+        _savedRealPendingCaptures = _pendingCaptures;
+        _savedRealCaptureRules = _captureRules;
+        _demoLedger = demo;
+        _pendingCaptures = createDemoPendingCaptures();
+        _captureRules = const {};
+        search = '';
+        accountFilter = '';
+        categoryFilter = '';
+        monthFilter = null;
+        dayFilter = null;
+        displayCurrency = 'CNY';
+        tab = 0;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已进入演示模式：所有操作仅在内存生效，不会影响真实数据')),
+      );
+    }
+  }
+
   Future<void> _refreshPendingCaptures() async {
-    final bridge = AutoCaptureBridge();
-    if (!bridge.isSupported) return;
+    if (_isDemoMode || !_autoCaptureBridge.isSupported) return;
     try {
-      final items = await bridge.getPendingPayments();
-      if (mounted && items.length != _pendingCaptures) {
-        setState(() => _pendingCaptures = items.length);
+      final items = await _autoCaptureBridge.getPendingPayments();
+      final unique = <ParsedPayment>[];
+      for (final item in items) {
+        if (CaptureRuleStore.isDuplicateInLedger(item, ledger)) {
+          await _autoCaptureBridge.removePending(item.id);
+        } else {
+          unique.add(item);
+        }
+      }
+      final rules = await CaptureRuleStore().loadAll();
+      if (mounted) {
+        setState(() {
+          _pendingCaptures = unique;
+          _captureRules = rules;
+        });
       }
     } catch (_) {
       // Auto capture is optional.
     }
+  }
+
+  Future<void> _confirmPendingCapture(ParsedPayment payment) async {
+    if (_isDemoMode) {
+      final suggested = CaptureRuleStore().suggest(
+        payment,
+        ledger,
+        _captureRules,
+      );
+      final accountId =
+          suggested.accountId != null &&
+              ledger.accounts.any((a) => a.id == suggested.accountId)
+          ? suggested.accountId!
+          : ledger.accounts.first.id;
+      await ledger.addEntry(
+        Entry(
+          id: 'demo-auto-${DateTime.now().microsecondsSinceEpoch}',
+          accountId: accountId,
+          cents: payment.cents,
+          income: payment.income,
+          category: suggested.category,
+          note: payment.merchant,
+          date: payment.capturedAt,
+        ),
+      );
+      if (mounted) {
+        setState(() {
+          _pendingCaptures = _pendingCaptures
+              .where((p) => p.id != payment.id)
+              .toList();
+        });
+        final sign = payment.income ? '+' : '-';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '演示入账：${payment.merchant} $sign¥${money(payment.cents)}（${suggested.category}）',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    if (CaptureRuleStore.isDuplicateInLedger(payment, ledger)) {
+      await _autoCaptureBridge.removePending(payment.id);
+      await _refreshPendingCaptures();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('该账单已存在，已自动去重跳过')),
+        );
+      }
+      return;
+    }
+    final ruleStore = CaptureRuleStore();
+    final rules = _captureRules.isEmpty ? await ruleStore.loadAll() : _captureRules;
+    final suggested = ruleStore.suggest(payment, ledger, rules);
+    if (suggested.accountId != null &&
+        ledger.accounts.any((a) => a.id == suggested.accountId)) {
+      try {
+        await ledger.addEntry(
+          Entry(
+            id: 'auto-${DateTime.now().microsecondsSinceEpoch}',
+            accountId: suggested.accountId!,
+            cents: payment.cents,
+            income: payment.income,
+            category: suggested.category,
+            note: payment.merchant,
+            date: payment.capturedAt,
+          ),
+        );
+        await ruleStore.saveRule(
+          LearnedCaptureRule(
+            merchant: payment.merchant,
+            category: suggested.category,
+            accountId: suggested.accountId!,
+            income: payment.income,
+          ),
+        );
+        await _autoCaptureBridge.removePending(payment.id);
+        await _refreshPendingCaptures();
+        if (mounted) {
+          final sign = payment.income ? '+' : '-';
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                '已记账：${payment.merchant} $sign¥${money(payment.cents)}（${suggested.category}）',
+              ),
+            ),
+          );
+        }
+        return;
+      } catch (_) {
+        // Fall through to editor on error.
+      }
+    }
+    await _editPendingCapture(payment);
+  }
+
+  Future<void> _dismissPendingCapture(ParsedPayment payment) async {
+    if (_isDemoMode) {
+      if (mounted) {
+        setState(() {
+          _pendingCaptures = _pendingCaptures
+              .where((p) => p.id != payment.id)
+              .toList();
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已忽略演示待确认账单：${payment.merchant}')),
+        );
+      }
+      return;
+    }
+    await _autoCaptureBridge.removePending(payment.id);
+    await _refreshPendingCaptures();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已忽略待确认账单：${payment.merchant}')),
+      );
+    }
+  }
+
+  Future<void> _editPendingCapture(ParsedPayment payment) async {
+    if (!mounted) return;
+    if (_isDemoMode) {
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('演示待确认账单'),
+          content: Text(
+            '${payment.source.label} · ${payment.merchant}\n金额：${payment.income ? '+' : '-'}¥${money(payment.cents)}\n\n确认后将记入演示账本（不影响真实数据）。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('确认入账'),
+            ),
+          ],
+        ),
+      );
+      if (confirm == true) {
+        await _confirmPendingCapture(payment);
+      }
+      return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AutoCapturePage(
+          ledger: ledger,
+          initialEditCaptureId: payment.id,
+        ),
+      ),
+    );
+    await _refreshPendingCaptures();
   }
 
   Future<void> _loadBalanceVisibility() async {
@@ -376,14 +713,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _generateDueBills();
-      _refreshPendingCaptures();
+      maybeAutoTriggerChristmas2026(context);
+      if (!_isDemoMode) {
+        _generateDueBills();
+        _refreshPendingCaptures();
+      }
     }
   }
 
   @override
   void dispose() {
-    ledger.removeListener(_update);
+    _autoCaptureBridge.setChannelHandlers();
+    _demoLedger?.removeListener(_update);
+    widget.ledger.removeListener(_update);
     WidgetsBinding.instance.removeObserver(this);
     searchController.dispose();
     billController.dispose();
@@ -664,6 +1006,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       Navigator.of(context).push(
         MaterialPageRoute<void>(builder: (_) => const UpdateSettingsPage()),
       );
+    } else if (value == 'demo-mode') {
+      _toggleDemoMode();
     } else if (value == 'ai-settings') {
       Navigator.of(context).push(
         MaterialPageRoute<void>(builder: (_) => AiSettingsPage(ledger: ledger)),
@@ -808,7 +1152,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         .fold<int>(0, (s, a) => s + ledger.balance(a.id));
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: canvas,
+        backgroundColor: BeColors.of(context).background,
         title: Row(
           children: [
             Container(
@@ -839,11 +1183,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ),
                   ),
                   Text(
-                    '我的财务',
+                    _isDemoMode ? '演示模式 · 不影响真实数据' : '我的财务',
                     style: TextStyle(
-                      color: BeColors.of(context).muted,
+                      color: _isDemoMode
+                          ? BeColors.of(context).accent
+                          : BeColors.of(context).muted,
                       fontSize: 10,
-                      fontWeight: FontWeight.w500,
+                      fontWeight: _isDemoMode
+                          ? FontWeight.w700
+                          : FontWeight.w500,
                     ),
                   ),
                 ],
@@ -852,12 +1200,29 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ],
         ),
         actions: [
+          if (_isDemoMode)
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: TextButton.icon(
+                onPressed: _toggleDemoMode,
+                icon: const Icon(Icons.exit_to_app_rounded, size: 17),
+                label: const Text('退出演示'),
+                style: TextButton.styleFrom(
+                  foregroundColor: BeColors.of(context).accent,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  visualDensity: VisualDensity.compact,
+                ),
+              ),
+            ),
           BePressFeedback(
             child: IconButton(
               tooltip: '工具与设置',
               icon: const Icon(Icons.more_horiz_rounded),
               onPressed: () async {
-                final value = await showBeToolsMenu(context);
+                final value = await showBeToolsMenu(
+                  context,
+                  isDemoMode: _isDemoMode,
+                );
                 if (value != null && mounted) _handleToolAction(value);
               },
             ),
@@ -876,46 +1241,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             ListView(
               padding: const EdgeInsets.fromLTRB(20, 10, 20, 100),
               children: [
-                if (_pendingCaptures > 0) ...[
-                  Material(
-                    color: BeColors.of(context).card,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(18),
-                      side: BorderSide(color: BeColors.of(context).border),
-                    ),
-                    child: ListTile(
-                      leading: Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          color: BeColors.of(context).accentSoft,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Icon(
-                          Icons.bolt_rounded,
-                          color: BeColors.of(context).accent,
-                        ),
-                      ),
-                      title: Text(
-                        '检测到 $_pendingCaptures 笔待确认账单',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w800,
-                          color: BeColors.of(context).ink,
-                        ),
-                      ),
-                      subtitle: const Text('来自微信 / 支付宝通知，点击确认入账'),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: () => Navigator.of(context)
-                          .push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => AutoCapturePage(ledger: ledger),
-                            ),
-                          )
-                          .then((_) => _refreshPendingCaptures()),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                ],
                 BeBalanceCard(
                   currency: displayCurrency,
                   balance: '${currencySymbol(displayCurrency)} ${money(total)}',
@@ -948,12 +1273,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text(
+                    Text(
                       '最近账单',
                       style: TextStyle(
                         fontSize: 20,
                         fontWeight: FontWeight.w800,
-                        color: ink,
+                        color: BeColors.of(context).ink,
                       ),
                     ),
                     TextButton(
@@ -976,9 +1301,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       .take(5)
                       .map(
                         (e) => EntryTile(
+                          key: ValueKey('overview-${e.id}'),
                           entry: e,
                           ledger: ledger,
-                          onDelete: () => _delete(e),
+                          onConfirmDelete: () => _confirmDelete(e),
+                          onDelete: () => ledger.deleteEntry(e.id),
                           onEdit: () => e.pending ? _markPaid(e) : addEntry(e),
                         ),
                       ),
@@ -993,6 +1320,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 itemBuilder: (context, index) {
                   if (index > 0) {
                     if (filteredEntries.isEmpty) {
+                      if (_pendingCaptures.isNotEmpty) {
+                        return const SizedBox.shrink();
+                      }
                       return const EmptyState(
                         icon: Icons.receipt_long_outlined,
                         title: '没有匹配的账单',
@@ -1001,9 +1331,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     }
                     final entry = filteredEntries[index - 1];
                     return EntryTile(
+                      key: ValueKey('bill-${entry.id}'),
                       entry: entry,
                       ledger: ledger,
-                      onDelete: () => _delete(entry),
+                      onConfirmDelete: () => _confirmDelete(entry),
+                      onDelete: () => ledger.deleteEntry(entry.id),
                       onEdit: () =>
                           entry.pending ? _markPaid(entry) : addEntry(entry),
                     );
@@ -1157,6 +1489,49 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             ],
                           ),
                         ),
+                      if (_pendingCaptures.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              '识别待确认（${_pendingCaptures.length}）',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: BeColors.of(context).accent,
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () => Navigator.of(context)
+                                  .push(
+                                    MaterialPageRoute<void>(
+                                      builder: (_) =>
+                                          AutoCapturePage(ledger: ledger),
+                                    ),
+                                  )
+                                  .then((_) => _refreshPendingCaptures()),
+                              child: const Text('全部管理'),
+                            ),
+                          ],
+                        ),
+                        ..._pendingCaptures.map((payment) {
+                          final suggested = CaptureRuleStore().suggest(
+                            payment,
+                            ledger,
+                            _captureRules,
+                          );
+                          return PendingCaptureTile(
+                            key: ValueKey('pending-${payment.id}'),
+                            payment: payment,
+                            suggestedCategory: suggested.category,
+                            onConfirm: () => _confirmPendingCapture(payment),
+                            onEdit: () => _editPendingCapture(payment),
+                            onDismiss: () => _dismissPendingCapture(payment),
+                          );
+                        }),
+                        const SizedBox(height: 4),
+                      ],
                     ],
                   );
                 },
@@ -1164,157 +1539,166 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             else
               const SizedBox.shrink(),
             if (visitedTabs.contains(2))
-              ListView(
+              ReorderableListView.builder(
                 padding: const EdgeInsets.fromLTRB(20, 20, 20, 100),
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const PageTitle('账户', '把不同账户放在一起管理'),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton.filledTonal(
-                            onPressed: _toggleBalanceVisibility,
-                            tooltip: _showAccountBalances ? '隐藏账户余额' : '显示账户余额',
-                            icon: Icon(
-                              _showAccountBalances
-                                  ? Icons.visibility_outlined
-                                  : Icons.visibility_off_outlined,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          IconButton.filledTonal(
-                            onPressed: () => Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                builder: (_) => WalletPage(
-                                  ledger: ledger,
-                                  showBalance: _showAccountBalances,
-                                ),
-                              ),
-                            ),
-                            tooltip: '打开卡包',
-                            icon: const Icon(Icons.style_outlined),
-                          ),
-                          const SizedBox(width: 8),
-                          IconButton.filledTonal(
-                            onPressed: addAccount,
-                            tooltip: '添加账户',
-                            icon: const Icon(Icons.add),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 18),
-                  if (ledger.accounts.isEmpty)
-                    const EmptyState(
-                      icon: Icons.credit_card_outlined,
-                      title: '添加你的第一个账户',
-                      subtitle: '银行卡、现金或电子钱包都可以。',
-                    )
-                  else
-                    ...ledger.accounts.map(
-                      (a) => Container(
-                        margin: const EdgeInsets.only(bottom: 12),
-                        padding: const EdgeInsets.all(22),
-                        decoration: BoxDecoration(
-                          color: BeColors.of(context).card,
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(
-                            color: BeColors.of(context).border,
-                          ),
+                buildDefaultDragHandles: false,
+                proxyDecorator: (child, index, animation) => Material(
+                  color: Colors.transparent,
+                  elevation: 8,
+                  shadowColor: Colors.black26,
+                  borderRadius: BorderRadius.circular(20),
+                  child: child,
+                ),
+                header: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Expanded(
+                          child: PageTitle('账户', '长按拖动可排序，左滑可删除'),
                         ),
-                        child: Row(
+                        const SizedBox(width: 8),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            AccountIcon(
-                              name: a.name,
-                              pngBase64: a.iconPngBase64,
-                            ),
-                            const SizedBox(width: 14),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    a.name,
-                                    style: const TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    Account.kindLabels[a.kind] ?? '账户',
-                                    style: TextStyle(
-                                      color: Colors.blueGrey,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ],
+                            IconButton.filledTonal(
+                              onPressed: _toggleBalanceVisibility,
+                              tooltip: _showAccountBalances
+                                  ? '隐藏账户余额'
+                                  : '显示账户余额',
+                              icon: Icon(
+                                _showAccountBalances
+                                    ? Icons.visibility_outlined
+                                    : Icons.visibility_off_outlined,
                               ),
                             ),
-                            Text(
-                              _showAccountBalances
-                                  ? '${currencySymbol(a.currency)} ${money(ledger.balance(a.id))}'
-                                  : '••••••',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 18,
-                                color: navy,
+                            const SizedBox(width: 8),
+                            IconButton.filledTonal(
+                              onPressed: () => Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => WalletPage(
+                                    ledger: ledger,
+                                    showBalance: _showAccountBalances,
+                                  ),
+                                ),
                               ),
+                              tooltip: '打开卡包',
+                              icon: const Icon(Icons.style_outlined),
                             ),
-                            PopupMenuButton<String>(
-                              tooltip: '账户操作',
-                              onSelected: (value) async {
-                                if (value == 'edit') {
-                                  addAccount(a);
-                                } else if (value == 'delete') {
-                                  deleteAccount(a);
-                                } else {
-                                  try {
-                                    await ledger.moveAccount(
-                                      a.id,
-                                      value == 'up' ? -1 : 1,
-                                    );
-                                  } catch (_) {
-                                    if (mounted) {
-                                      ScaffoldMessenger.of(this.context)
-                                          .showSnackBar(
-                                            const SnackBar(
-                                              content: Text('账户排序失败，请重试'),
-                                            ),
-                                          );
-                                    }
-                                  }
-                                }
-                              },
-                              itemBuilder: (_) => [
-                                if (ledger.accounts.first.id != a.id)
-                                  const PopupMenuItem(
-                                    value: 'up',
-                                    child: Text('上移'),
-                                  ),
-                                if (ledger.accounts.last.id != a.id)
-                                  const PopupMenuItem(
-                                    value: 'down',
-                                    child: Text('下移'),
-                                  ),
-                                PopupMenuItem(
-                                  value: 'edit',
-                                  child: Text('编辑账户'),
-                                ),
-                                PopupMenuItem(
-                                  value: 'delete',
-                                  child: Text('删除账户'),
-                                ),
-                              ],
+                            const SizedBox(width: 8),
+                            IconButton.filledTonal(
+                              onPressed: addAccount,
+                              tooltip: '添加账户',
+                              icon: const Icon(Icons.add),
                             ),
                           ],
                         ),
+                      ],
+                    ),
+                    const SizedBox(height: 18),
+                    if (ledger.accounts.isEmpty)
+                      const EmptyState(
+                        icon: Icons.credit_card_outlined,
+                        title: '添加你的第一个账户',
+                        subtitle: '银行卡、现金或电子钱包都可以。',
+                      ),
+                  ],
+                ),
+                itemCount: ledger.accounts.length,
+                onReorderItem: (oldIndex, newIndex) async {
+                  try {
+                    await ledger.reorderAccount(oldIndex, newIndex);
+                  } catch (_) {
+                    if (mounted) {
+                      ScaffoldMessenger.of(this.context).showSnackBar(
+                        const SnackBar(content: Text('账户排序失败，请重试')),
+                      );
+                    }
+                  }
+                },
+                itemBuilder: (context, index) {
+                  final a = ledger.accounts[index];
+                  final colors = BeColors.of(context);
+                  return ReorderableDelayedDragStartListener(
+                    key: ValueKey('account-order-${a.id}'),
+                    index: index,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(20),
+                        child: Dismissible(
+                          key: ValueKey('account-dismiss-${a.id}'),
+                          direction: DismissDirection.endToStart,
+                          background: _swipeDeleteBackground(
+                            label: '删除',
+                            radius: 20,
+                          ),
+                          confirmDismiss: (_) => _confirmDeleteAccount(a),
+                          onDismissed: (_) => _performDeleteAccount(a),
+                          child: Container(
+                            padding: const EdgeInsets.fromLTRB(20, 18, 12, 18),
+                            decoration: BoxDecoration(
+                              color: colors.card,
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(color: colors.border),
+                            ),
+                            child: Row(
+                              children: [
+                                AccountIcon(
+                                  name: a.name,
+                                  pngBase64: a.iconPngBase64,
+                                ),
+                                const SizedBox(width: 14),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        a.name,
+                                        style: const TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        Account.kindLabels[a.kind] ?? '账户',
+                                        style: TextStyle(
+                                          color: colors.muted,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Text(
+                                  _showAccountBalances
+                                      ? '${currencySymbol(a.currency)} ${money(ledger.balance(a.id))}'
+                                      : '••••••',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 18,
+                                    color: colors.ink,
+                                  ),
+                                ),
+                                IconButton(
+                                  onPressed: () => addAccount(a),
+                                  tooltip: '编辑账户',
+                                  icon: const Icon(
+                                    Icons.edit_outlined,
+                                    size: 20,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                ],
+                  );
+                },
               )
             else
               const SizedBox.shrink(),
@@ -1358,12 +1742,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> deleteAccount(Account account) async {
+  Future<bool> _confirmDeleteAccount(Account account) async {
     if (ledger.entries.any((e) => e.accountId == account.id) ||
         ledger.recurring.any((r) => r.accountId == account.id)) {
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('账户仍有关联账单或周期规则，请先处理')));
-      return;
+      return false;
     }
     final yes = await showDialog<bool>(
       context: context,
@@ -1382,19 +1766,25 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ],
       ),
     );
-    if (yes == true) {
-      try {
+    return yes == true;
+  }
+
+  Future<void> _performDeleteAccount(Account account) async {
+    try {
+      if (_isDemoMode) {
+        await ledger.deleteAccount(account.id);
+      } else {
         await AccountWriter(ledger, SecureCardNumberStore()).delete(account);
-      } catch (_) {
-        if (mounted) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(const SnackBar(content: Text('删除失败，请重试')));
-        }
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('删除失败，请重试')));
       }
     }
   }
 
-  Future<void> _delete(Entry e) async {
+  Future<bool> _confirmDelete(Entry e) async {
     final yes = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
@@ -1414,7 +1804,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ],
       ),
     );
-    if (yes == true) await ledger.deleteEntry(e.id);
+    return yes == true;
   }
 }
 
@@ -1517,14 +1907,230 @@ class EmptyState extends StatelessWidget {
   }
 }
 
+Widget _swipeDeleteBackground({
+  required String label,
+  double radius = 18,
+}) => Container(
+  alignment: Alignment.centerRight,
+  padding: const EdgeInsets.symmetric(horizontal: 22),
+  decoration: BoxDecoration(
+    borderRadius: BorderRadius.circular(radius),
+    gradient: LinearGradient(
+      begin: Alignment.centerLeft,
+      end: Alignment.centerRight,
+      colors: [
+        const Color(0xFFEF4444).withValues(alpha: 0.14),
+        const Color(0xFFEF4444).withValues(alpha: 0.72),
+        const Color(0xFFDC2626),
+      ],
+      stops: const [0.0, 0.55, 1.0],
+    ),
+  ),
+  child: Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      const Icon(Icons.delete_outline_rounded, color: Colors.white, size: 20),
+      const SizedBox(width: 6),
+      Text(
+        label,
+        style: const TextStyle(
+          color: Colors.white,
+          fontWeight: FontWeight.w800,
+          fontSize: 14,
+        ),
+      ),
+    ],
+  ),
+);
+
+class _DashedRRectPainter extends CustomPainter {
+  static const double _radius = 18;
+  static const double _strokeWidth = 1.4;
+  static const double _dashLength = 6;
+  static const double _gapLength = 4;
+  final Color color;
+
+  const _DashedRRectPainter({required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = _strokeWidth;
+    final rrect = RRect.fromRectAndRadius(
+      const Offset(_strokeWidth / 2, _strokeWidth / 2) &
+          Size(size.width - _strokeWidth, size.height - _strokeWidth),
+      const Radius.circular(_radius),
+    );
+    final path = Path()..addRRect(rrect);
+    for (final metric in path.computeMetrics()) {
+      var distance = 0.0;
+      while (distance < metric.length) {
+        final next = (distance + _dashLength).clamp(0.0, metric.length);
+        canvas.drawPath(metric.extractPath(distance, next), paint);
+        distance += _dashLength + _gapLength;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DashedRRectPainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
+class PendingCaptureTile extends StatelessWidget {
+  final ParsedPayment payment;
+  final String suggestedCategory;
+  final VoidCallback onConfirm, onEdit, onDismiss;
+
+  const PendingCaptureTile({
+    super.key,
+    required this.payment,
+    required this.suggestedCategory,
+    required this.onConfirm,
+    required this.onEdit,
+    required this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext c) {
+    final colors = BeColors.of(c);
+    final d = payment.capturedAt;
+    final dateText =
+        '${d.year}/${d.month.toString().padLeft(2, '0')}/${d.day.toString().padLeft(2, '0')} '
+        '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(18),
+        child: Dismissible(
+          key: ValueKey('dismiss-pending-${payment.id}'),
+          direction: DismissDirection.endToStart,
+          background: _swipeDeleteBackground(label: '忽略'),
+          onDismissed: (_) => onDismiss(),
+          child: CustomPaint(
+            foregroundPainter: _DashedRRectPainter(
+              color: colors.accent.withValues(alpha: 0.72),
+            ),
+            child: Container(
+              decoration: BoxDecoration(
+                color: colors.card,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Material(
+                color: Colors.transparent,
+                child: ListTile(
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 6,
+                  ),
+                  leading: CircleAvatar(
+                    backgroundColor: colors.accentSoft,
+                    child: Icon(
+                      payment.income
+                          ? Icons.south_west_rounded
+                          : Icons.bolt_rounded,
+                      color: colors.accent,
+                      size: 19,
+                    ),
+                  ),
+                  onTap: onEdit,
+                  title: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          suggestedCategory,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.accentSoft,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          '待确认 · ${payment.source.label}',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: colors.accent,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(height: 4),
+                      Text(
+                        payment.merchant,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      Text(
+                        dateText,
+                        style: TextStyle(fontSize: 12, color: colors.muted),
+                      ),
+                    ],
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '${payment.income ? '+' : '−'}¥${money(payment.cents)}',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          color: payment.income ? colors.success : colors.ink,
+                          fontSize: 15,
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: onConfirm,
+                        tooltip: '直接记账',
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(
+                          Icons.check_circle_outline_rounded,
+                          color: colors.accent,
+                          size: 21,
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: onEdit,
+                        tooltip: '编辑详情',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.edit_outlined, size: 19),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class EntryTile extends StatelessWidget {
   final Entry entry;
   final Ledger ledger;
+  final Future<bool> Function() onConfirmDelete;
   final VoidCallback onDelete, onEdit;
   const EntryTile({
     super.key,
     required this.entry,
     required this.ledger,
+    required this.onConfirmDelete,
     required this.onDelete,
     required this.onEdit,
   });
@@ -1533,71 +2139,87 @@ class EntryTile extends StatelessWidget {
     final colors = BeColors.of(c);
     final names = ledger.accounts.where((a) => a.id == entry.accountId);
     final name = names.isEmpty ? '未知账户' : names.first.name;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      decoration: BoxDecoration(
-        color: colors.card,
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: ClipRRect(
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: colors.border),
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: ListTile(
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 5,
-          ),
-          leading: CircleAvatar(
-            backgroundColor: entry.income
-                ? colors.successSoft
-                : colors.accentSoft,
-            child: Icon(
-              entry.income ? Icons.south_west : Icons.north_east,
-              color: entry.income ? colors.success : colors.ink,
-              size: 19,
+        child: Dismissible(
+          key: ValueKey('dismiss-${key ?? 'entry'}-${entry.id}'),
+          direction: DismissDirection.endToStart,
+          background: _swipeDeleteBackground(label: '删除'),
+          confirmDismiss: (_) => onConfirmDelete(),
+          onDismissed: (_) => onDelete(),
+          child: Container(
+            decoration: BoxDecoration(
+              color: colors.card,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: colors.border),
             ),
-          ),
-          onTap: onEdit,
-          title: Text(
-            entry.category,
-            maxLines: 2,
-            style: const TextStyle(fontWeight: FontWeight.w700),
-          ),
-          subtitle: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(height: 4),
-              Text(name, maxLines: 2, softWrap: true),
-              Text(
-                '${entry.date.year}/${entry.date.month.toString().padLeft(2, '0')}/${entry.date.day.toString().padLeft(2, '0')}',
-                style: TextStyle(fontSize: 12, color: colors.muted),
-              ),
-              if (entry.pending)
-                const Text(
-                  '待付款 · 点击标记为已付款',
-                  style: TextStyle(color: beBlue, fontSize: 12),
+            child: Material(
+              color: Colors.transparent,
+              child: ListTile(
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 5,
                 ),
-              if (entry.note.isNotEmpty)
-                Text(entry.note, maxLines: 2, overflow: TextOverflow.ellipsis),
-            ],
-          ),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                '${entry.income ? '+' : '−'}${currencySymbol(names.isEmpty ? 'CNY' : names.first.currency)}${money(entry.cents)}',
-                style: TextStyle(
-                  fontWeight: FontWeight.w800,
-                  color: entry.income ? teal : ink,
-                  fontSize: 15,
+                leading: CircleAvatar(
+                  backgroundColor: entry.income
+                      ? colors.successSoft
+                      : colors.accentSoft,
+                  child: Icon(
+                    entry.income ? Icons.south_west : Icons.north_east,
+                    color: entry.income ? colors.success : colors.ink,
+                    size: 19,
+                  ),
+                ),
+                onTap: onEdit,
+                title: Text(
+                  entry.category,
+                  maxLines: 2,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SizedBox(height: 4),
+                    Text(name, maxLines: 2, softWrap: true),
+                    Text(
+                      '${entry.date.year}/${entry.date.month.toString().padLeft(2, '0')}/${entry.date.day.toString().padLeft(2, '0')}',
+                      style: TextStyle(fontSize: 12, color: colors.muted),
+                    ),
+                    if (entry.pending)
+                      const Text(
+                        '待付款 · 点击标记为已付款',
+                        style: TextStyle(color: beBlue, fontSize: 12),
+                      ),
+                    if (entry.note.isNotEmpty)
+                      Text(
+                        entry.note,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                  ],
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '${entry.income ? '+' : '−'}${currencySymbol(names.isEmpty ? 'CNY' : names.first.currency)}${money(entry.cents)}',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        color: entry.income ? colors.success : colors.ink,
+                        fontSize: 15,
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: onEdit,
+                      tooltip: entry.pending ? '标记为已付款' : '编辑账单',
+                      icon: const Icon(Icons.edit_outlined, size: 20),
+                    ),
+                  ],
                 ),
               ),
-              IconButton(
-                onPressed: onDelete,
-                tooltip: '删除账单',
-                icon: const Icon(Icons.more_horiz),
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -1667,7 +2289,7 @@ class _EntryFormState extends State<EntryForm> {
                 style: TextStyle(
                   fontSize: 23,
                   fontWeight: FontWeight.w800,
-                  color: ink,
+                  color: BeColors.of(context).ink,
                 ),
               ),
               const SizedBox(height: 18),
@@ -1998,8 +2620,13 @@ class _ReportViewState extends State<ReportView> {
         Container(
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
-            color: navy,
+            color: BeColors.of(context).isDark
+                ? const Color(0xff1e2430)
+                : navy,
             borderRadius: BorderRadius.circular(20),
+            border: BeColors.of(context).isDark
+                ? Border.all(color: BeColors.of(context).border)
+                : null,
           ),
           child: Row(
             children: [
@@ -2031,10 +2658,10 @@ class _ReportViewState extends State<ReportView> {
           singleAccount: selectedAccount.isNotEmpty,
         ),
         const SizedBox(height: 24),
-        const Text(
+        Text(
           '支出分类',
           style: TextStyle(
-            color: ink,
+            color: BeColors.of(context).ink,
             fontSize: 18,
             fontWeight: FontWeight.w800,
           ),
@@ -2108,12 +2735,12 @@ class _TransferFormState extends State<TransferForm> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
+            Text(
               '账户转账',
               style: TextStyle(
                 fontSize: 23,
                 fontWeight: FontWeight.w800,
-                color: ink,
+                color: BeColors.of(context).ink,
               ),
             ),
             const SizedBox(height: 16),
@@ -2467,12 +3094,12 @@ class _RecurringFormState extends State<RecurringForm> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
+            Text(
               '添加周期账单',
               style: TextStyle(
                 fontSize: 23,
                 fontWeight: FontWeight.w800,
-                color: ink,
+                color: BeColors.of(context).ink,
               ),
             ),
             const SizedBox(height: 14),

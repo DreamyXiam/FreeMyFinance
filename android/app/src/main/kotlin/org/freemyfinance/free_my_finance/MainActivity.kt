@@ -1,5 +1,6 @@
 package org.freemyfinance.free_my_finance
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Intent
 import android.app.DownloadManager
@@ -23,10 +24,79 @@ class MainActivity : FlutterFragmentActivity() {
     private val iconChannel = "org.freemyfinance.free_my_finance/app_icons"
     private val downloadChannel = "org.freemyfinance.free_my_finance/update_download"
     private val autoCaptureChannel = "org.freemyfinance.free_my_finance/auto_capture"
+    private var autoCaptureMethodChannel: MethodChannel? = null
+    private var pendingNotificationAction: Map<String, String>? = null
+    private var pendingSharedImagePath: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestHighRefreshRate()
+        captureNotificationIntent(intent)
+        captureSharedImageIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureNotificationIntent(intent)
+        captureSharedImageIntent(intent)
+    }
+
+    private fun captureSharedImageIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        if (intent.type?.startsWith("image/") != true) return
+        @Suppress("DEPRECATION")
+        val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        } ?: return
+        intent.action = null
+        Thread {
+            try {
+                val outFile = File(cacheDir, "shared_screenshot_${System.currentTimeMillis()}.img")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    outFile.outputStream().use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            total += read
+                            if (total > 15 * 1024 * 1024) {
+                                outFile.delete()
+                                return@Thread
+                            }
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                } ?: return@Thread
+                val path = outFile.absolutePath
+                val channel = autoCaptureMethodChannel
+                if (channel != null) {
+                    runOnUiThread { channel.invokeMethod("onSharedImage", path) }
+                } else {
+                    pendingSharedImagePath = path
+                }
+            } catch (_: Exception) {
+                // Ignore unreadable shared images.
+            }
+        }.start()
+    }
+
+    private fun captureNotificationIntent(intent: Intent?) {
+        val action = intent?.getStringExtra(AutoCaptureNotifier.EXTRA_ACTION) ?: return
+        val captureId = intent.getStringExtra(AutoCaptureNotifier.EXTRA_CAPTURE_ID).orEmpty()
+        intent.removeExtra(AutoCaptureNotifier.EXTRA_ACTION)
+        intent.removeExtra(AutoCaptureNotifier.EXTRA_CAPTURE_ID)
+        AutoCaptureNotifier.cancel(applicationContext)
+        val payload = mapOf("action" to action, "id" to captureId)
+        val channel = autoCaptureMethodChannel
+        if (channel != null) {
+            runOnUiThread { channel.invokeMethod("onNotificationAction", payload) }
+        } else {
+            pendingNotificationAction = payload
+        }
     }
 
     override fun onResume() {
@@ -172,7 +242,8 @@ class MainActivity : FlutterFragmentActivity() {
                 result.error("UPDATE_DOWNLOAD_ERROR", error.message ?: "Unable to download update", null)
             }
         }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, autoCaptureChannel).setMethodCallHandler { call, result ->
+        autoCaptureMethodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, autoCaptureChannel).also { ch ->
+            ch.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
                     "isPermissionGranted" -> {
@@ -191,6 +262,40 @@ class MainActivity : FlutterFragmentActivity() {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         startActivity(intent)
+                        result.success(null)
+                    }
+                    "isAccessibilityGranted" -> {
+                        val enabledServices = Settings.Secure.getString(
+                            contentResolver,
+                            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                        ).orEmpty()
+                        val component = ComponentName(this, PaymentAccessibilityService::class.java)
+                        val granted = enabledServices.split(":").any { entry ->
+                            entry.equals(component.flattenToString(), ignoreCase = true) ||
+                                entry.equals(component.flattenToShortString(), ignoreCase = true)
+                        }
+                        result.success(granted)
+                    }
+                    "openAccessibilitySettings" -> {
+                        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(null)
+                    }
+                    "isPostNotificationGranted" -> {
+                        val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                        } else {
+                            true
+                        }
+                        result.success(granted)
+                    }
+                    "requestPostNotificationPermission" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 703)
+                        }
                         result.success(null)
                     }
                     "openBatteryOptimizationSettings" -> {
@@ -223,11 +328,37 @@ class MainActivity : FlutterFragmentActivity() {
                         AutoCaptureStore.clear(applicationContext)
                         result.success(null)
                     }
+                    "getDebugLogs" -> result.success(AutoCaptureStore.listDebugLogs(applicationContext))
+                    "consumePendingAction" -> {
+                        val action = pendingNotificationAction
+                        pendingNotificationAction = null
+                        result.success(action)
+                    }
+                    "consumeSharedImage" -> {
+                        val path = pendingSharedImagePath
+                        pendingSharedImagePath = null
+                        result.success(path)
+                    }
+                    "ocrImage" -> {
+                        val path = call.argument<String>("path")
+                            ?: throw IllegalArgumentException("Missing image path")
+                        Thread {
+                            try {
+                                val lines = ScreenshotOcrRecognizer.recognizeLines(applicationContext, path)
+                                runOnUiThread { result.success(lines) }
+                            } catch (error: Exception) {
+                                runOnUiThread {
+                                    result.error("OCR_ERROR", error.message ?: "Unable to recognize image", null)
+                                }
+                            }
+                        }.start()
+                    }
                     else -> result.notImplemented()
                 }
             } catch (error: Exception) {
                 result.error("AUTO_CAPTURE_ERROR", error.message ?: "Unable to manage auto capture", null)
             }
+        }
         }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, iconChannel).setMethodCallHandler { call, result ->
             Thread {

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="auto_capture_accessibility_desc">仅在微信与支付宝的支付成功页面本地提取金额与商户，用于一键确认记账，不读取聊天记录或密码，不上传任何原文。</string>
+</resources>

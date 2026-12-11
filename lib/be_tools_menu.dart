@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'be_ui.dart';
 import 'update_checker.dart';
 
-Future<String?> showBeToolsMenu(BuildContext context) {
+Future<String?> showBeToolsMenu(BuildContext context, {bool isDemoMode = false}) {
   final reduced = MediaQuery.disableAnimationsOf(context);
   return showModalBottomSheet<String>(
     context: context,
@@ -11,7 +11,7 @@ Future<String?> showBeToolsMenu(BuildContext context) {
     useSafeArea: true,
     showDragHandle: true,
     sheetAnimationStyle: reduced ? AnimationStyle.noAnimation : null,
-    builder: (context) => const _ToolsSheet(),
+    builder: (context) => _ToolsSheet(isDemoMode: isDemoMode),
   );
 }
 
@@ -69,11 +69,18 @@ const _groups = <String, List<_ToolItem>>{
       '选择 GitHub 或仓库备用下载源',
       Icons.system_update_alt_rounded,
     ),
+    _ToolItem(
+      'demo-mode',
+      '演示模式',
+      '使用内置示例数据充分体验功能，不影响真实账本',
+      Icons.play_circle_outline_rounded,
+    ),
   ],
 };
 
 class _ToolsSheet extends StatelessWidget {
-  const _ToolsSheet();
+  final bool isDemoMode;
+  const _ToolsSheet({this.isDemoMode = false});
   @override
   Widget build(BuildContext context) {
     final c = BeColors.of(context);
@@ -143,7 +150,17 @@ class _ToolsSheet extends StatelessWidget {
                           padding: EdgeInsets.only(left: 62, right: 14),
                           child: Divider(height: 1),
                         ),
-                      _ToolRow(item: group.value[i]),
+                      _ToolRow(
+                        item:
+                            group.value[i].id == 'demo-mode' && isDemoMode
+                            ? const _ToolItem(
+                                'demo-mode',
+                                '退出演示模式',
+                                '当前处于演示模式，点击立即恢复真实账本',
+                                Icons.exit_to_app_rounded,
+                              )
+                            : group.value[i],
+                      ),
                     ],
                   ],
                 ),

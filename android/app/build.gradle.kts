@@ -52,6 +52,10 @@ android {
         release {
             // Without key.properties the release is unsigned; never use the debug key.
             signingConfig = signingConfigs.findByName("release")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 }
@@ -69,4 +73,5 @@ flutter {
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     implementation("androidx.appcompat:appcompat:1.7.1")
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 }
