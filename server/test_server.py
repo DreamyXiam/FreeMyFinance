@@ -315,6 +315,9 @@ class SyncServerTest(unittest.TestCase):
             self.assertEqual(r_chat2.status_code, 200)
             self.assertEqual(r_chat2.json()["_quota"]["limit"], 20)
             self.assertEqual(r_chat2.json()["_quota"]["used"], 2)
+            with sync_app.get_db() as db:
+                log_cnt = db.execute("SELECT COUNT(*) AS c FROM ai_call_logs").fetchone()["c"]
+                self.assertEqual(int(log_cnt), 2)
         finally:
             sync_app._forward_shared_ai_request = orig_forward
 

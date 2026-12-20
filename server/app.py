@@ -288,6 +288,20 @@ def _init_db() -> None:
                 updated_at INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (user_id, month)
             );
+
+            CREATE TABLE IF NOT EXISTS ai_call_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                email TEXT NOT NULL DEFAULT '',
+                month TEXT NOT NULL,
+                model TEXT NOT NULL DEFAULT '',
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                completion_tokens INTEGER NOT NULL DEFAULT 0,
+                total_tokens INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_call_logs_month
+                ON ai_call_logs(month, id DESC);
             """
         )
         existing_cols = {
@@ -1029,7 +1043,11 @@ def shared_ai_chat(
         raise HTTPException(status_code=502, detail="共享 AI 上游返回异常，本次不扣减额度")
 
     usage = body.get("usage") if isinstance(body, dict) else None
+    prompt_tokens = int(usage.get("prompt_tokens", 0)) if isinstance(usage, dict) else 0
+    completion_tokens = int(usage.get("completion_tokens", 0)) if isinstance(usage, dict) else 0
     tokens = int(usage.get("total_tokens", 0)) if isinstance(usage, dict) else 0
+    if tokens == 0 and (prompt_tokens > 0 or completion_tokens > 0):
+        tokens = prompt_tokens + completion_tokens
     now = int(time.time())
     with _ai_quota_lock:
         with get_db() as db:
@@ -1043,6 +1061,32 @@ def shared_ai_chat(
                     updated_at = excluded.updated_at
                 """,
                 (uid, month, max(0, tokens), now),
+            )
+            db.execute(
+                """
+                INSERT INTO ai_call_logs (
+                    user_id, email, month, model, prompt_tokens, completion_tokens, total_tokens, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    uid,
+                    str(user["email"] or ""),
+                    month,
+                    str(cfg["model"] or ""),
+                    max(0, prompt_tokens),
+                    max(0, completion_tokens),
+                    max(0, tokens),
+                    now,
+                ),
+            )
+            db.execute(
+                """
+                DELETE FROM ai_call_logs
+                WHERE id NOT IN (
+                    SELECT id FROM ai_call_logs ORDER BY id DESC LIMIT 500
+                )
+                """
             )
             after_row = db.execute(
                 "SELECT used_count FROM ai_usage_monthly WHERE user_id = ? AND month = ?",

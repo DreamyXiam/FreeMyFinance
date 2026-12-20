@@ -555,12 +555,34 @@ class ServerGuiApp(tk.Tk):
         ShadcnButton(foot, "保存 AI 配置", self.save_shared_ai_config, variant="primary", padx=16, pady=6).pack(side=tk.RIGHT)
         ShadcnButton(foot, "清除密钥", self.clear_shared_ai_key, variant="destructive", padx=12, pady=6).pack(side=tk.RIGHT, padx=(0, 8))
 
-        # Summary card
+        # Summary & per-call log card
         sum_card = _card(parent, padx=20, pady=16)
-        sum_card.pack(fill=tk.X)
-        tk.Label(sum_card, text="本月共享调用总览", font=(FONT_UI, 10, "bold"), bg=CARD, fg=FG).pack(anchor="w")
+        sum_card.pack(fill=tk.BOTH, expand=True)
+
+        sum_head = tk.Frame(sum_card, bg=CARD)
+        sum_head.pack(fill=tk.X)
+        tk.Label(sum_head, text="本月共享调用总览与明细", font=(FONT_UI, 10, "bold"), bg=CARD, fg=FG).pack(side=tk.LEFT)
+        ShadcnButton(sum_head, "刷新", self._load_shared_ai_fields, variant="outline", padx=10, pady=4, font_size=8).pack(side=tk.RIGHT)
+
         self.var_ai_month_summary = tk.StringVar(value="加载中...")
-        tk.Label(sum_card, textvariable=self.var_ai_month_summary, font=(FONT_UI, 9), bg=CARD, fg=MUTED_FG).pack(anchor="w", pady=(6, 0))
+        tk.Label(sum_card, textvariable=self.var_ai_month_summary, font=(FONT_UI, 9), bg=CARD, fg=MUTED_FG).pack(anchor="w", pady=(6, 10))
+
+        ai_log_wrap = tk.Frame(sum_card, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
+        ai_log_wrap.pack(fill=tk.BOTH, expand=True)
+        ai_cols = ("time", "email", "model", "user_count", "prompt_tok", "comp_tok", "total_tok")
+        self.ai_log_tree = ttk.Treeview(ai_log_wrap, columns=ai_cols, show="headings", style="Shadcn.Treeview", height=7)
+        for key, text, width, anchor in [
+            ("time", "调用时间", 142, "center"),
+            ("email", "用户邮箱", 195, "w"),
+            ("model", "模型", 118, "center"),
+            ("user_count", "本月累计次数", 92, "center"),
+            ("prompt_tok", "输入 Token", 82, "e"),
+            ("comp_tok", "输出 Token", 82, "e"),
+            ("total_tok", "总 Token", 82, "e"),
+        ]:
+            self.ai_log_tree.heading(key, text=text)
+            self.ai_log_tree.column(key, width=width, anchor=anchor)
+        self.ai_log_tree.pack(fill=tk.BOTH, expand=True)
 
     def _load_shared_ai_fields(self) -> None:
         try:
@@ -583,9 +605,44 @@ class ServerGuiApp(tk.Tk):
                     "SELECT COALESCE(SUM(used_count),0) AS calls, COALESCE(SUM(total_tokens),0) AS toks, COUNT(*) AS users FROM ai_usage_monthly WHERE month = ?",
                     (month,),
                 ).fetchone()
+                user_counts = {
+                    int(r["user_id"]): int(r["used_count"])
+                    for r in db.execute(
+                        "SELECT user_id, used_count FROM ai_usage_monthly WHERE month = ?",
+                        (month,),
+                    ).fetchall()
+                }
+                call_rows = db.execute(
+                    """
+                    SELECT user_id, email, model, prompt_tokens, completion_tokens, total_tokens, created_at
+                    FROM ai_call_logs
+                    WHERE month = ?
+                    ORDER BY id DESC
+                    LIMIT 100
+                    """,
+                    (month,),
+                ).fetchall()
             self.var_ai_month_summary.set(
-                f"月份：{month}   ·   调用总次数：{int(row['calls'])} 次   ·   累计 Token：{int(row['toks'])}   ·   活跃使用人数：{int(row['users'])} 人"
+                f"月份：{month}   ·   总调用次数：{int(row['calls'])} 次   ·   累计 Token：{int(row['toks'])}   ·   活跃人数：{int(row['users'])} 人"
             )
+            if hasattr(self, "ai_log_tree"):
+                for item in self.ai_log_tree.get_children():
+                    self.ai_log_tree.delete(item)
+                for cr in call_rows:
+                    u_used = user_counts.get(int(cr["user_id"]), 0)
+                    self.ai_log_tree.insert(
+                        "",
+                        tk.END,
+                        values=(
+                            _fmt_ts(int(cr["created_at"])),
+                            cr["email"] or f"用户 #{cr['user_id']}",
+                            cr["model"] or "-",
+                            f"{u_used} 次",
+                            int(cr["prompt_tokens"]),
+                            int(cr["completion_tokens"]),
+                            int(cr["total_tokens"]),
+                        ),
+                    )
         except Exception:
             pass
 
