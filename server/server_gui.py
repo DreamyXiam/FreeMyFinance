@@ -1140,5 +1140,29 @@ class ServerGuiApp(tk.Tk):
 
 
 if __name__ == "__main__":
-    app_gui = ServerGuiApp()
-    app_gui.mainloop()
+    try:
+        app_gui = ServerGuiApp()
+        app_gui.mainloop()
+    except Exception:
+        import traceback
+
+        err = traceback.format_exc()
+        try:
+            log_dir = BASE_DIR / "data" / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            (log_dir / "gui_error.log").write_text(err, encoding="utf-8")
+        except Exception:
+            pass
+        if os.name == "nt":
+            try:
+                import ctypes
+
+                ctypes.windll.user32.MessageBoxW(
+                    0,
+                    f"FreeMyFinance GUI failed to start:\n\n{err[-1200:]}\n\nLog: data\\logs\\gui_error.log",
+                    "FreeMyFinance GUI Error",
+                    0x10,
+                )
+            except Exception:
+                pass
+        raise
