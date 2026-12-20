@@ -620,6 +620,21 @@ def set_webdav_auto_sync(enabled: bool) -> dict[str, Any]:
     return get_webdav_backup_state()
 
 
+def _build_webdav_ssl_context() -> ssl.SSLContext:
+    """Build a TLS context that works cleanly on Windows Server with missing OpenSSL CA paths."""
+    try:
+        import certifi  # type: ignore[import-not-found]
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        ctx = ssl.create_default_context()
+        try:
+            ctx.load_default_certs()
+        except Exception:
+            pass
+        return ctx
+
+
 def perform_webdav_full_backup() -> dict[str, Any]:
     s = Settings()
     if not (s.webdav_url and s.webdav_user and s.webdav_pass):
@@ -641,7 +656,8 @@ def perform_webdav_full_backup() -> dict[str, Any]:
             "Content-Type": "application/octet-stream",
         },
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    ssl_ctx = _build_webdav_ssl_context()
+    with urllib.request.urlopen(req, timeout=30, context=ssl_ctx) as resp:
         status = int(resp.status)
     now_ts = int(time.time())
     state = get_webdav_backup_state()
@@ -701,7 +717,11 @@ def _backup_encrypted_snapshot_to_webdav(user_id: int, revision: int, blob: byte
                 "Content-Type": "application/octet-stream",
             },
         )
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urllib.request.urlopen(
+            req,
+            timeout=15,
+            context=_build_webdav_ssl_context(),
+        ) as resp:
             logger.info("WebDAV off-site backup user=%s rev=%s status=%s", user_id, revision, resp.status)
     except Exception:
         logger.warning("WebDAV off-site backup failed for user=%s rev=%s", user_id, revision, exc_info=True)
