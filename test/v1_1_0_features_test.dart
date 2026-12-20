@@ -207,10 +207,11 @@ void main() {
       ),
     );
 
-    await sync.pushLedger(ledgerA);
+    expect(await sync.pushLedger(ledgerA), isTrue);
     expect(sync.lastRevision, 1);
-    // Automatic silent push with identical content hash must be skipped (no redundant upload)
-    await sync.pushLedger(ledgerA, silent: true);
+    // Both automatic silent push and manual push with identical content hash must be skipped
+    expect(await sync.pushLedger(ledgerA, silent: true), isFalse);
+    expect(await sync.pushLedger(ledgerA), isFalse);
     expect(sync.lastRevision, 1);
     expect(storedDays, 2);
     // Verify cloud payload strictly omits CVV, full card number, and local cardRef pointer

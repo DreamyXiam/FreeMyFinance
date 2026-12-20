@@ -1021,9 +1021,11 @@ class CloudSyncController extends ChangeNotifier {
         .join();
   }
 
-  Future<void> pushLedger(Ledger ledger, {bool silent = false}) async {
-    if (ledger.isDemo || !isConnected) return;
-    if (syncing) return;
+  /// Returns `true` if a new snapshot was uploaded, or `false` if skipped because
+  /// the content SHA-256 hash matches the latest uploaded snapshot.
+  Future<bool> pushLedger(Ledger ledger, {bool silent = false}) async {
+    if (ledger.isDemo || !isConnected) return false;
+    if (syncing) return false;
 
     final backupJson = ledger.exportBackup(forCloudSync: true);
     final rulesMap = await CaptureRuleStore().loadAll();
@@ -1038,11 +1040,9 @@ class CloudSyncController extends ChangeNotifier {
       settingsJson: settingsJson,
     );
 
-    // Skip automatic background uploads when content hash matches the latest uploaded snapshot.
-    if (silent &&
-        _lastUploadedHash.isNotEmpty &&
-        contentHash == _lastUploadedHash) {
-      return;
+    // Skip upload when content hash matches the latest uploaded snapshot.
+    if (_lastUploadedHash.isNotEmpty && contentHash == _lastUploadedHash) {
+      return false;
     }
 
     syncing = true;
@@ -1111,9 +1111,11 @@ class CloudSyncController extends ChangeNotifier {
       await prefs.setInt(_prefLastSyncedMs, lastSyncedAt!.millisecondsSinceEpoch);
       await prefs.setInt(_prefLastRevision, lastRevision);
       await prefs.setString(_prefLastUploadedHash, contentHash);
+      return true;
     } catch (e) {
       lastError = friendlyCloudError(e, fallback: '同步失败，请检查网络连接');
       if (!silent) rethrow;
+      return false;
     } finally {
       syncing = false;
       notifyListeners();

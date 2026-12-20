@@ -425,13 +425,19 @@ class MyPage extends StatelessWidget {
                                 ? null
                                 : () async {
                                     try {
-                                      await sync.pushLedger(ledger);
+                                      final uploaded = await sync.pushLedger(
+                                        ledger,
+                                      );
                                       if (context.mounted) {
                                         ScaffoldMessenger.of(
                                           context,
                                         ).showSnackBar(
-                                          const SnackBar(
-                                            content: Text('已同步最新账本至云端'),
+                                          SnackBar(
+                                            content: Text(
+                                              uploaded
+                                                  ? '已同步最新账本至云端'
+                                                  : '云端已是最新数据，无需重复上传',
+                                            ),
                                           ),
                                         );
                                       }
@@ -440,7 +446,9 @@ class MyPage extends StatelessWidget {
                                         ScaffoldMessenger.of(
                                           context,
                                         ).showSnackBar(
-                                          SnackBar(content: Text('$e')),
+                                          SnackBar(
+                                            content: Text(friendlyCloudError(e)),
+                                          ),
                                         );
                                       }
                                     }

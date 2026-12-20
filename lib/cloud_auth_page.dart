@@ -843,9 +843,15 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
                             ? null
                             : () async {
                                 try {
-                                  await widget.sync.pushLedger(widget.ledger);
-                                  _toast('已上传最新账本到云端');
-                                  await _refreshMeta();
+                                  final uploaded = await widget.sync.pushLedger(
+                                    widget.ledger,
+                                  );
+                                  if (uploaded) {
+                                    _toast('已上传最新账本到云端');
+                                    await _refreshMeta();
+                                  } else {
+                                    _toast('云端已是最新数据，无需重复上传');
+                                  }
                                 } catch (e) {
                                   if (mounted) {
                                     setState(() => _serverDisconnected = true);
