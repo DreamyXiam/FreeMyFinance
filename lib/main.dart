@@ -350,17 +350,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!mounted) return;
 
     const previewUpgrade = bool.fromEnvironment('PREVIEW_UPGRADE');
-    final shouldCelebrate = plan.shouldCelebrateUpgrade || previewUpgrade;
-    final fromVer = plan.fromVersion.isNotEmpty ? plan.fromVersion : '1.0.5';
-
-    if (shouldCelebrate) {
-      await showUpgradeCelebration(
-        context,
-        fromVersion: fromVer,
-        toVersion: appVersion,
-      );
-      if (!mounted) return;
-    }
 
     if (plan.shouldShowOnboarding && mounted) {
       final action = await showOnboardingGuideDialog(context);
@@ -391,6 +380,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ),
         );
       }
+      if (!mounted) return;
+    }
+
+    final shouldCelebrate = plan.shouldCelebrateUpgrade || previewUpgrade;
+    final fromVer = plan.fromVersion.isNotEmpty ? plan.fromVersion : '1.0.5';
+    if (shouldCelebrate && mounted) {
+      await showUpgradeCelebration(
+        context,
+        fromVersion: fromVer,
+        toVersion: appVersion,
+      );
       if (!mounted) return;
     }
 
