@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'ai_analysis.dart';
 import 'ai_history_page.dart';
@@ -38,9 +39,28 @@ class AiAnalysisPanel extends StatefulWidget {
 }
 
 class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
+  static const _ignoredCategoriesPrefKey = 'ai_ignored_categories_v1';
   late final keyStore = widget.keyStore ?? const AiKeyStore();
   bool busy = false;
   String? result;
+
+  Future<Set<String>> _loadIgnoredCategories() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return (prefs.getStringList(_ignoredCategoriesPrefKey) ?? const [])
+          .toSet();
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> _saveIgnoredCategories(Set<String> ignored) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final list = ignored.toList()..sort();
+      await prefs.setStringList(_ignoredCategoriesPrefKey, list);
+    } catch (_) {}
+  }
 
   Future<void> run() async {
     final service = widget.serviceFactory?.call() ?? AiAnalysisService();
@@ -85,21 +105,29 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
         }
       }
       if (!mounted) return;
-      final summary = service.summary(
-        report: widget.report,
-        year: widget.year,
-        month: widget.month,
-        currency: widget.currency,
-      );
-      final summaryText = jsonEncode(summary);
+      final savedIgnored = await _loadIgnoredCategories();
+      if (!mounted) return;
+      final selectedIgnored = Set<String>.from(savedIgnored);
+      final categoryNames = widget.report.categories.keys.toList();
       final promptCtrl = TextEditingController(text: widget.ledger.aiPrompt);
-      String? confirmedPrompt;
+      ({String prompt, Set<String> ignored})? confirmed;
       try {
-        confirmedPrompt = await showDialog<String>(
+        confirmed = await showDialog<({String prompt, Set<String> ignored})>(
           context: context,
           builder: (dialogContext) => StatefulBuilder(
             builder: (dialogContext, setDialogState) {
               final activePreset = matchBuiltInAiPrompt(promptCtrl.text);
+              final previewSummary = service.summary(
+                report: widget.report,
+                year: widget.year,
+                month: widget.month,
+                currency: widget.currency,
+                ignoredCategories: selectedIgnored,
+              );
+              final previewText = jsonEncode(previewSummary);
+              final activeIgnoredCount = categoryNames
+                  .where(selectedIgnored.contains)
+                  .length;
               return AlertDialog(
                 title: const Text('AI 分析账单'),
                 content: SingleChildScrollView(
@@ -133,6 +161,70 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
                             ),
                         ],
                       ),
+                      if (categoryNames.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                activeIgnoredCount > 0
+                                    ? '忽略分类（已忽略 $activeIgnoredCount 项）'
+                                    : '忽略分类（点击排除不计入分析）',
+                                style: Theme.of(dialogContext)
+                                    .textTheme
+                                    .labelMedium
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                            if (activeIgnoredCount > 0)
+                              TextButton(
+                                onPressed: () => setDialogState(
+                                  () => selectedIgnored.clear(),
+                                ),
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 0,
+                                  ),
+                                  minimumSize: const Size(0, 28),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                child: const Text(
+                                  '清空',
+                                  style: TextStyle(fontSize: 11.5),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            for (final cat in categoryNames)
+                              FilterChip(
+                                label: Text(
+                                  cat,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    decoration: selectedIgnored.contains(cat)
+                                        ? TextDecoration.lineThrough
+                                        : null,
+                                  ),
+                                ),
+                                selected: selectedIgnored.contains(cat),
+                                visualDensity: VisualDensity.compact,
+                                onSelected: (ignored) => setDialogState(() {
+                                  if (ignored) {
+                                    selectedIgnored.add(cat);
+                                  } else {
+                                    selectedIgnored.remove(cat);
+                                  }
+                                }),
+                              ),
+                          ],
+                        ),
+                      ],
                       const SizedBox(height: 10),
                       TextField(
                         controller: promptCtrl,
@@ -144,7 +236,7 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        '发送的账单汇总：$summaryText',
+                        '发送的账单汇总：$previewText',
                         style: Theme.of(dialogContext).textTheme.bodySmall,
                       ),
                     ],
@@ -156,8 +248,10 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
                     child: const Text('取消'),
                   ),
                   FilledButton(
-                    onPressed: () =>
-                        Navigator.pop(dialogContext, promptCtrl.text.trim()),
+                    onPressed: () => Navigator.pop(dialogContext, (
+                      prompt: promptCtrl.text.trim(),
+                      ignored: Set<String>.from(selectedIgnored),
+                    )),
                     child: const Text('发送并分析'),
                   ),
                 ],
@@ -168,13 +262,23 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
       } finally {
         promptCtrl.dispose();
       }
-      if (!mounted || confirmedPrompt == null) return;
+      if (!mounted || confirmed == null) return;
+      final confirmedPrompt = confirmed.prompt;
       if (confirmedPrompt.isEmpty) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(const SnackBar(content: Text('请填写分析提示词')));
         return;
       }
+      await _saveIgnoredCategories(confirmed.ignored);
+      final summary = service.summary(
+        report: widget.report,
+        year: widget.year,
+        month: widget.month,
+        currency: widget.currency,
+        ignoredCategories: confirmed.ignored,
+      );
+      final summaryText = jsonEncode(summary);
       setState(() {
         busy = true;
         result = null;

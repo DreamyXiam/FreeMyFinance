@@ -72,4 +72,21 @@ void main() {
     );
     service.close();
   });
+
+  test('summary excludes ignored categories and recalculates expenses and net', () {
+    final service = AiAnalysisService();
+    final summary = service.summary(
+      report: Report(100000, 50000, {'餐饮': 20000, '房租': 30000}),
+      year: 2026,
+      month: 12,
+      currency: 'CNY',
+      ignoredCategories: {'房租', '不存在的分类'},
+    );
+    expect(summary['income'], 1000.0);
+    expect(summary['expenses'], 200.0);
+    expect(summary['net'], 800.0);
+    expect(summary['expense_categories'], {'餐饮': 200.0});
+    expect(summary['ignored_categories'], ['房租']);
+    service.close();
+  });
 }

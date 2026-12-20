@@ -22,18 +22,36 @@ class AiAnalysisService {
     required int year,
     required int? month,
     required String currency,
-  }) => {
-    'period': month == null
-        ? '$year'
-        : '$year-${month.toString().padLeft(2, '0')}',
-    'currency': currency,
-    'income': report.income / 100,
-    'expenses': report.expenses / 100,
-    'net': (report.income - report.expenses) / 100,
-    'expense_categories': {
-      for (final e in report.categories.entries) e.key: e.value / 100,
-    },
-  };
+    Set<String> ignoredCategories = const {},
+  }) {
+    final activeIgnored = ignoredCategories
+        .where((c) => report.categories.containsKey(c))
+        .toList();
+    final filteredCategories = <String, double>{};
+    var ignoredCents = 0;
+    for (final e in report.categories.entries) {
+      if (ignoredCategories.contains(e.key)) {
+        ignoredCents += e.value;
+      } else {
+        filteredCategories[e.key] = e.value / 100;
+      }
+    }
+    final effectiveExpenses = (report.expenses - ignoredCents).clamp(
+      0,
+      report.expenses,
+    );
+    return {
+      'period': month == null
+          ? '$year'
+          : '$year-${month.toString().padLeft(2, '0')}',
+      'currency': currency,
+      'income': report.income / 100,
+      'expenses': effectiveExpenses / 100,
+      'net': (report.income - effectiveExpenses) / 100,
+      'expense_categories': filteredCategories,
+      if (activeIgnored.isNotEmpty) 'ignored_categories': activeIgnored,
+    };
+  }
 
   Future<String> analyze({
     required String apiKey,
