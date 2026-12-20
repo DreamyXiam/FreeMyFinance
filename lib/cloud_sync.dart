@@ -157,6 +157,42 @@ class CloudSyncException implements Exception {
   String toString() => message;
 }
 
+/// Maps raw network/socket/TLS/format exceptions to friendly Chinese messages
+/// without ever leaking server IPs, domains, ports, or request URIs.
+String friendlyCloudError(
+  Object error, {
+  String fallback = '连接服务器失败，请检查网络后重试',
+}) {
+  if (error is CloudSyncException) return error.message;
+  if (error is TimeoutException) return '连接服务器超时，请稍后重试';
+  if (error is FormatException) return '服务器返回数据格式异常，请稍后重试';
+  final raw = error.toString().toLowerCase();
+  if (raw.contains('timeout') || raw.contains('timed out')) {
+    return '连接服务器超时，请稍后重试';
+  }
+  if (raw.contains('refused') || raw.contains('1225') || raw.contains('econnrefused')) {
+    return '服务器暂未响应，请稍后重试';
+  }
+  if (raw.contains('reset') || raw.contains('closed') || raw.contains('broken pipe')) {
+    return '与服务器的连接已中断，请稍后重试';
+  }
+  if (raw.contains('failed host lookup') ||
+      raw.contains('network is unreachable') ||
+      raw.contains('no route to host') ||
+      raw.contains('socketexception')) {
+    return '当前网络不可用，请检查网络连接后重试';
+  }
+  if (raw.contains('handshake') ||
+      raw.contains('certificate') ||
+      raw.contains('tlsexception')) {
+    return '安全连接建立失败，请检查网络环境或系统时间';
+  }
+  if (raw.contains('clientexception')) {
+    return '无法连接同步服务器，请检查网络后重试';
+  }
+  return fallback;
+}
+
 class CloudSyncController extends ChangeNotifier {
   static const _prefMode = 'cloud_sync_mode_v1';
   static const _prefServerUrl = 'cloud_sync_server_url_v1';
@@ -486,7 +522,7 @@ class CloudSyncController extends ChangeNotifier {
       lastError = null;
       return meta;
     } catch (e) {
-      lastError = e is CloudSyncException ? e.message : '连接服务器失败，请检查网络后重试';
+      lastError = friendlyCloudError(e, fallback: '连接服务器失败，请检查网络后重试');
       rethrow;
     } finally {
       syncing = false;
@@ -1076,7 +1112,7 @@ class CloudSyncController extends ChangeNotifier {
       await prefs.setInt(_prefLastRevision, lastRevision);
       await prefs.setString(_prefLastUploadedHash, contentHash);
     } catch (e) {
-      lastError = e is CloudSyncException ? e.message : '同步失败，请检查网络连接';
+      lastError = friendlyCloudError(e, fallback: '同步失败，请检查网络连接');
       if (!silent) rethrow;
     } finally {
       syncing = false;
@@ -1188,7 +1224,7 @@ class CloudSyncController extends ChangeNotifier {
       await prefs.setString(_prefLastUploadedHash, _lastUploadedHash);
     } catch (e) {
       _suppressNextAutoPush = false;
-      lastError = e is CloudSyncException ? e.message : '恢复失败：$e';
+      lastError = friendlyCloudError(e, fallback: '云端恢复失败，请检查网络后重试');
       rethrow;
     } finally {
       syncing = false;

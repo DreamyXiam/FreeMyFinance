@@ -113,7 +113,7 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
     } catch (e) {
       if (mounted) {
         setState(() => _serverDisconnected = true);
-        _toast('$e');
+        _toast(friendlyCloudError(e));
       }
     } finally {
       if (mounted) setState(() => _reconnecting = false);
@@ -215,7 +215,9 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
                               : '❌ 服务响应异常，请核对地址',
                         );
                       } catch (e) {
-                        setDialogState(() => statusMsg = '❌ 无法连接：$e');
+                        setDialogState(
+                          () => statusMsg = '❌ ${friendlyCloudError(e)}',
+                        );
                       } finally {
                         setDialogState(() => testing = false);
                       }
@@ -268,8 +270,8 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
       }
     } on CloudSyncException catch (e) {
       _toast(e.message);
-    } catch (_) {
-      _toast('无法连接同步服务器，请检查网络或右上角服务器地址');
+    } catch (e) {
+      _toast(friendlyCloudError(e, fallback: '无法连接同步服务器，请检查网络后重试'));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -373,8 +375,8 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
       await _handleAfterConnected(meta);
     } on CloudSyncException catch (e) {
       _toast(e.message);
-    } catch (_) {
-      _toast('无法连接同步服务器，请检查右上角服务器地址或网络');
+    } catch (e) {
+      _toast(friendlyCloudError(e, fallback: '无法连接同步服务器，请检查网络后重试'));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -675,7 +677,7 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
     } on CloudSyncException catch (e) {
       _toast(e.message);
     } catch (e) {
-      _toast('更新头像失败：$e');
+      _toast(friendlyCloudError(e, fallback: '更新头像失败，请检查网络后重试'));
     }
   }
 
@@ -848,7 +850,7 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
                                   if (mounted) {
                                     setState(() => _serverDisconnected = true);
                                   }
-                                  _toast('$e');
+                                  _toast(friendlyCloudError(e));
                                 }
                               },
                         icon: const Icon(Icons.cloud_upload_outlined, size: 18),
@@ -891,7 +893,7 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
                                     if (mounted) {
                                       setState(() => _serverDisconnected = true);
                                     }
-                                    _toast('$e');
+                                    _toast(friendlyCloudError(e));
                                   }
                                 }
                               },
@@ -1041,7 +1043,7 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
                           );
                           _toast('已回滚至历史版本 #${s.revision}');
                         } catch (e) {
-                          _toast('$e');
+                          _toast(friendlyCloudError(e));
                         }
                       }
                     },
