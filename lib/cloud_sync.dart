@@ -334,9 +334,7 @@ class CloudSyncController extends ChangeNotifier {
     if (uri == null ||
         (uri.scheme != 'https' && uri.scheme != 'http') ||
         uri.host.isEmpty) {
-      throw const CloudSyncException(
-        '请输入有效的服务器地址（如 http://sync.dexyumc0.bond:4433）',
-      );
+      throw const CloudSyncException('请输入有效的服务器地址');
     }
     return trimmed;
   }

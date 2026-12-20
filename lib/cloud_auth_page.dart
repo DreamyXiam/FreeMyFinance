@@ -36,9 +36,7 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
   final _passwordCtrl = TextEditingController();
   final _nicknameCtrl = TextEditingController();
 
-  final _webdavUrlCtrl = TextEditingController(
-    text: 'https://cloud.sitmc.club/dav',
-  );
+  final _webdavUrlCtrl = TextEditingController();
   final _webdavUserCtrl = TextEditingController();
   final _webdavPassCtrl = TextEditingController();
   final _webdavEncCtrl = TextEditingController();
@@ -110,20 +108,23 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
   }
 
   Future<void> _editServerUrlDialog() async {
-    final ctrl = TextEditingController(text: widget.sync.serverUrl);
+    final isUsingDefault = widget.sync.serverUrl == defaultCloudSyncServerUrl;
+    final ctrl = TextEditingController(
+      text: isUsingDefault ? '' : widget.sync.serverUrl,
+    );
     var testing = false;
     String? statusMsg;
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('云同步服务器地址'),
+          title: const Text('自定义同步节点'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                '默认已内置官方云同步节点，也可切换为自建 frp 穿透地址或局域网联调地址。',
+                '留空使用官方默认同步节点；如需连接自建服务端，可在此填写地址。',
                 style: TextStyle(fontSize: 12),
               ),
               const SizedBox(height: 12),
@@ -131,13 +132,13 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
                 controller: ctrl,
                 autocorrect: false,
                 decoration: InputDecoration(
-                  labelText: '服务器地址',
-                  hintText: defaultCloudSyncServerUrl,
+                  labelText: '自定义服务器地址（选填）',
+                  hintText: '留空使用官方默认节点',
                   suffixIcon: IconButton(
                     tooltip: '恢复默认节点',
                     icon: const Icon(Icons.restore_rounded, size: 18),
                     onPressed: () => setDialogState(() {
-                      ctrl.text = defaultCloudSyncServerUrl;
+                      ctrl.text = '';
                       statusMsg = null;
                     }),
                   ),
@@ -167,8 +168,11 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
                         statusMsg = '正在测试连接...';
                       });
                       try {
+                        final candidate = ctrl.text.trim().isEmpty
+                            ? defaultCloudSyncServerUrl
+                            : ctrl.text;
                         final ok = await widget.sync.checkServerHealth(
-                          ctrl.text,
+                          candidate,
                         );
                         setDialogState(
                           () => statusMsg = ok
@@ -190,9 +194,12 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
             FilledButton(
               onPressed: () async {
                 try {
-                  await widget.sync.setServerUrl(ctrl.text);
+                  final nextUrl = ctrl.text.trim().isEmpty
+                      ? defaultCloudSyncServerUrl
+                      : ctrl.text;
+                  await widget.sync.setServerUrl(nextUrl);
                   if (ctx.mounted) Navigator.pop(ctx);
-                  _toast('已更新同步服务器地址');
+                  _toast('已更新同步节点设置');
                 } on CloudSyncException catch (e) {
                   setDialogState(() => statusMsg = '❌ ${e.message}');
                 }
@@ -428,40 +435,6 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          InkWell(
-            borderRadius: BorderRadius.circular(12),
-            onTap: _editServerUrlDialog,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: c.surface,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.cloud_done_outlined, size: 16, color: c.accent),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '同步服务：${widget.sync.serverUrl}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: c.muted),
-                    ),
-                  ),
-                  Text(
-                    '修改',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: c.accent,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
           Row(
             children: [
               for (final item in const [
@@ -595,31 +568,12 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              ActionChip(
-                label: const Text('SIT Cloud (cloud.sitmc.club)'),
-                onPressed: () => setState(
-                  () => _webdavUrlCtrl.text = 'https://cloud.sitmc.club/dav',
-                ),
-              ),
-              ActionChip(
-                label: const Text('坚果云'),
-                onPressed: () => setState(
-                  () => _webdavUrlCtrl.text =
-                      'https://dav.jianguoyun.com/dav/FreeMyFinance',
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
           TextField(
             controller: _webdavUrlCtrl,
             autocorrect: false,
             decoration: const InputDecoration(
               labelText: 'WebDAV 目录地址',
+              hintText: 'https://dav.example.com/dav',
               prefixIcon: Icon(Icons.link_rounded),
             ),
           ),
@@ -734,7 +688,7 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
                         const SizedBox(height: 3),
                         Text(
                           widget.sync.mode == CloudSyncMode.account
-                              ? '${widget.sync.email} · ${widget.sync.serverUrl}'
+                              ? widget.sync.email
                               : widget.sync.webdavUrl,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,

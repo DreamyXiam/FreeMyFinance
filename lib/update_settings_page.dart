@@ -101,9 +101,7 @@ class _UpdateSettingsPageState extends State<UpdateSettingsPage> {
             children: [
               RadioListTile<UpdateSource>(
                 title: const Text('官方国内直连源（推荐）'),
-                subtitle: Text(
-                  '直接从 $serverUrl/api/v1/app/update 获取精简 JSON（无需访问 GitHub）',
-                ),
+                subtitle: const Text('直接获取精简版本信息（无需访问 GitHub）'),
                 value: UpdateSource.server,
               ),
               const RadioListTile<UpdateSource>(
