@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'be_ui.dart';
+import 'changelog_page.dart';
 import 'cloud_auth_page.dart';
 import 'cloud_sync.dart';
 import 'launcher_icon_switcher.dart';
@@ -257,7 +258,15 @@ class MyPage extends StatelessWidget {
               iconBg: const Color(0xFFE0F2FE),
               iconFg: const Color(0xFF0284C7),
               title: '更新设置',
-              subtitle: '选择 GitHub 或备用镜像源检查更新',
+              subtitle: '选择官方国内直连源或 GitHub 检查更新',
+            ),
+            _MyMenuItem(
+              id: 'changelog',
+              icon: Icons.history_rounded,
+              iconBg: const Color(0xFFE2F8F6),
+              iconFg: const Color(0xFF139A90),
+              title: '历代版本更新内容',
+              subtitle: '查看 v1.0.0 至 v$appVersion 的完整更新日志',
             ),
             _MyMenuItem(
               id: 'demo-mode',
@@ -499,7 +508,8 @@ class MyPage extends StatelessWidget {
     ),
   );
 
-  Widget _groupCard(BeColors c, List<_MyMenuItem> items) => Container(
+  Widget _groupCard(BeColors c, List<_MyMenuItem> items) => Builder(
+    builder: (context) => Container(
     decoration: BoxDecoration(
       color: c.card,
       borderRadius: BorderRadius.circular(22),
@@ -545,12 +555,23 @@ class MyPage extends StatelessWidget {
                 style: TextStyle(color: c.muted, fontSize: 12),
               ),
               trailing: Icon(Icons.chevron_right_rounded, color: c.muted),
-              onTap: () => onAction(items[i].id),
+              onTap: () {
+                if (items[i].id == 'changelog') {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const ChangelogPage(),
+                    ),
+                  );
+                } else {
+                  onAction(items[i].id);
+                }
+              },
             ),
           ],
         ],
       ),
     ),
+  ),
   );
 }
 
