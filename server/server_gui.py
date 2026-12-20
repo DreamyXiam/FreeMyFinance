@@ -450,12 +450,28 @@ class ServerGuiApp(tk.Tk):
         tk.Label(ops, text="注册管控、SQLite 热备份与 SMTP 发信测试", font=(FONT_UI, 8), bg=CARD, fg=MUTED_FG).pack(anchor="w", pady=(2, 12))
 
         btn_row = tk.Frame(ops, bg=CARD)
-        btn_row.pack(fill=tk.X, pady=(0, 14))
+        btn_row.pack(fill=tk.X, pady=(0, 12))
         self.btn_toggle_reg = ShadcnButton(btn_row, "暂停新用户注册", self.toggle_registration, variant="outline")
         self.btn_toggle_reg.pack(side=tk.LEFT, padx=(0, 8))
         ShadcnButton(btn_row, "立即热备份数据库", self.trigger_backup, variant="secondary").pack(side=tk.LEFT)
 
-        tk.Frame(ops, bg=BORDER, height=1).pack(fill=tk.X, pady=(0, 12))
+        tk.Frame(ops, bg=BORDER, height=1).pack(fill=tk.X, pady=(0, 10))
+
+        tk.Label(ops, text="WebDAV 异地备份（WEBDAV_BACKUP）", font=(FONT_UI, 9, "bold"), bg=CARD, fg=FG).pack(anchor="w")
+        self.lbl_webdav_status = tk.Label(ops, text="加载中...", font=(FONT_UI, 8), bg=CARD, fg=MUTED_FG)
+        self.lbl_webdav_status.pack(anchor="w", pady=(2, 8))
+        wd_row = tk.Frame(ops, bg=CARD)
+        wd_row.pack(fill=tk.X, pady=(0, 12))
+        ShadcnButton(wd_row, "手动备份到 WebDAV", self.trigger_webdav_backup, variant="secondary").pack(side=tk.LEFT, padx=(0, 8))
+        self.btn_toggle_webdav_auto = ShadcnButton(
+            wd_row,
+            "自动同步（每 24h）：关",
+            self.toggle_webdav_auto,
+            variant="outline",
+        )
+        self.btn_toggle_webdav_auto.pack(side=tk.LEFT)
+
+        tk.Frame(ops, bg=BORDER, height=1).pack(fill=tk.X, pady=(0, 10))
 
         tk.Label(ops, text="SMTP 发信连通性测试", font=(FONT_UI, 9, "bold"), bg=CARD, fg=FG).pack(anchor="w", pady=(0, 6))
         mail_row = tk.Frame(ops, bg=CARD)
@@ -879,6 +895,7 @@ class ServerGuiApp(tk.Tk):
             self.btn_stop.set_disabled(True)
             self.txt_health.insert(tk.END, json.dumps({"ok": False, "status": "stopped"}, ensure_ascii=False, indent=2))
         self.txt_health.configure(state=tk.DISABLED)
+        self._refresh_webdav_status()
 
     def _poll_tick(self) -> None:
         if self._closing:
@@ -886,6 +903,11 @@ class ServerGuiApp(tk.Tk):
         self._refresh_status()
         if self.var_auto_log.get():
             self._refresh_logs()
+        st = sync_app.get_webdav_backup_state()
+        if st.get("auto_24h_enabled") and st.get("configured"):
+            last_ts = int(st.get("last_backup_at") or 0)
+            if time.time() - last_ts >= 86400:
+                threading.Thread(target=sync_app._maybe_24h_webdav_auto_backup, daemon=True).start()
         self.after(2500, self._poll_tick)
 
     def _refresh_all(self) -> None:
@@ -959,6 +981,63 @@ class ServerGuiApp(tk.Tk):
             self._refresh_logs()
         except Exception as exc:
             messagebox.showerror("热备份失败", str(exc))
+
+    def _refresh_webdav_status(self) -> None:
+        try:
+            st = sync_app.get_webdav_backup_state()
+            configured = bool(st.get("configured"))
+            auto_on = bool(st.get("auto_24h_enabled"))
+            last_ts = int(st.get("last_backup_at") or 0)
+            last_str = (
+                time.strftime("%Y-%m-%d %H:%M", time.localtime(last_ts))
+                if last_ts > 0
+                else "从未备份"
+            )
+            status_suffix = f"（{st.get('last_status')}）" if st.get("last_status") else ""
+            if not configured:
+                self.lbl_webdav_status.config(
+                    text="未配置 WEBDAV_BACKUP_* 环境变量，请先点击「打开 .env」填写。",
+                    fg=MUTED_FG,
+                )
+            else:
+                self.lbl_webdav_status.config(
+                    text=f"上次同步：{last_str}{status_suffix}",
+                    fg=GREEN if last_ts > 0 else MUTED_FG,
+                )
+            self.btn_toggle_webdav_auto.set_text(
+                "自动同步（每 24h）：开" if auto_on else "自动同步（每 24h）：关"
+            )
+        except Exception:
+            pass
+
+    def trigger_webdav_backup(self) -> None:
+        def _run() -> None:
+            try:
+                res = sync_app.perform_webdav_full_backup()
+                self.after(0, self._refresh_webdav_status)
+                self.after(0, self._refresh_logs)
+                self.after(
+                    0,
+                    lambda: messagebox.showinfo(
+                        "WebDAV 备份成功",
+                        f"已上传最新数据库备份：\n{res['filename']}\n大小：{_fmt_bytes(res['size_bytes'])}\n状态：HTTP {res['http_status']}",
+                    ),
+                )
+            except Exception as exc:
+                self.after(0, lambda e=exc: messagebox.showerror("WebDAV 备份失败", str(e)))
+
+        threading.Thread(target=_run, daemon=True).start()
+
+    def toggle_webdav_auto(self) -> None:
+        st = sync_app.get_webdav_backup_state()
+        next_on = not bool(st.get("auto_24h_enabled"))
+        sync_app.set_webdav_auto_sync(next_on)
+        self._refresh_webdav_status()
+        if next_on:
+            threading.Thread(target=sync_app._maybe_24h_webdav_auto_backup, daemon=True).start()
+            messagebox.showinfo("提示", "已开启 WebDAV 每 24 小时自动备份。")
+        else:
+            messagebox.showinfo("提示", "已关闭 WebDAV 每 24 小时自动备份。")
 
     def send_test_email(self) -> None:
         to_email = self.ent_test_email.get().strip().lower()

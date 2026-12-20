@@ -578,6 +578,112 @@ def _send_smtp_email(to_email: str, code: str, purpose: str) -> None:
         raise HTTPException(status_code=502, detail="验证码邮件发送失败，请稍后重试") from exc
 
 
+def _webdav_state_path() -> Path:
+    return _settings.data_dir / "webdav_backup_state.json"
+
+
+def get_webdav_backup_state() -> dict[str, Any]:
+    path = _webdav_state_path()
+    default: dict[str, Any] = {
+        "auto_24h_enabled": False,
+        "last_backup_at": 0,
+        "last_filename": "",
+        "last_bytes": 0,
+        "last_status": "",
+    }
+    if path.exists():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                default.update(loaded)
+        except Exception:
+            pass
+    default["configured"] = bool(
+        _settings.webdav_url and _settings.webdav_user and _settings.webdav_pass
+    )
+    return default
+
+
+def _save_webdav_backup_state(state: dict[str, Any]) -> None:
+    clean = {k: v for k, v in state.items() if k != "configured"}
+    _webdav_state_path().write_text(
+        json.dumps(clean, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def set_webdav_auto_sync(enabled: bool) -> dict[str, Any]:
+    state = get_webdav_backup_state()
+    state["auto_24h_enabled"] = bool(enabled)
+    _save_webdav_backup_state(state)
+    logger.info("WebDAV 24h auto backup set to %s", bool(enabled))
+    return get_webdav_backup_state()
+
+
+def perform_webdav_full_backup() -> dict[str, Any]:
+    s = Settings()
+    if not (s.webdav_url and s.webdav_user and s.webdav_pass):
+        raise RuntimeError(
+            "未配置 WEBDAV_BACKUP_URL / WEBDAV_BACKUP_USER / WEBDAV_BACKUP_PASS，请先在 .env 中填写。"
+        )
+    dest = perform_sqlite_hot_backup(tag="webdav")
+    payload = dest.read_bytes()
+    auth = base64.b64encode(
+        f"{s.webdav_user}:{s.webdav_pass}".encode("utf-8")
+    ).decode("ascii")
+    target = f"{s.webdav_url}/fmf_server_db_latest.db"
+    req = urllib.request.Request(
+        target,
+        data=payload,
+        method="PUT",
+        headers={
+            "Authorization": f"Basic {auth}",
+            "Content-Type": "application/octet-stream",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        status = int(resp.status)
+    now_ts = int(time.time())
+    state = get_webdav_backup_state()
+    state.update(
+        {
+            "last_backup_at": now_ts,
+            "last_filename": dest.name,
+            "last_bytes": len(payload),
+            "last_status": f"HTTP {status}",
+        }
+    )
+    _save_webdav_backup_state(state)
+    logger.info(
+        "WebDAV full DB backup succeeded: %s (%d bytes, HTTP %s)",
+        dest.name,
+        len(payload),
+        status,
+    )
+    return {
+        "ok": True,
+        "filename": dest.name,
+        "size_bytes": len(payload),
+        "http_status": status,
+        "last_backup_at": now_ts,
+    }
+
+
+def _maybe_24h_webdav_auto_backup() -> None:
+    try:
+        state = get_webdav_backup_state()
+        if not state.get("auto_24h_enabled"):
+            return
+        if not state.get("configured"):
+            return
+        last_ts = int(state.get("last_backup_at") or 0)
+        if time.time() - last_ts < 86400:
+            return
+        perform_webdav_full_backup()
+    except Exception:
+        logger.warning("24h WebDAV auto backup failed", exc_info=True)
+
+
 def _backup_encrypted_snapshot_to_webdav(user_id: int, revision: int, blob: bytes) -> None:
     if not (_settings.webdav_url and _settings.webdav_user and _settings.webdav_pass):
         return
@@ -1442,6 +1548,7 @@ def push_ledger(
 
     background_tasks.add_task(_backup_encrypted_snapshot_to_webdav, uid, next_rev, enc_payload)
     background_tasks.add_task(_maybe_daily_auto_backup)
+    background_tasks.add_task(_maybe_24h_webdav_auto_backup)
     return {
         "ok": True,
         "revision": next_rev,
@@ -1677,6 +1784,27 @@ def admin_trigger_backup() -> dict[str, Any]:
         "filename": dest.name,
         "size_bytes": dest.stat().st_size,
     }
+
+
+@app.get("/api/v1/admin/webdav-backup", dependencies=[Depends(require_admin)])
+def admin_get_webdav_backup() -> dict[str, Any]:
+    return get_webdav_backup_state()
+
+
+@app.post("/api/v1/admin/webdav-backup/run", dependencies=[Depends(require_admin)])
+def admin_run_webdav_backup() -> dict[str, Any]:
+    try:
+        return perform_webdav_full_backup()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Manual WebDAV backup failed")
+        raise HTTPException(status_code=502, detail=f"WebDAV 备份失败：{exc}") from exc
+
+
+@app.post("/api/v1/admin/webdav-backup/auto", dependencies=[Depends(require_admin)])
+def admin_toggle_webdav_auto(req: AdminRegistrationToggleRequest) -> dict[str, Any]:
+    return set_webdav_auto_sync(req.allow)
 
 
 @app.post("/api/v1/admin/registration", dependencies=[Depends(require_admin)])
