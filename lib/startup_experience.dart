@@ -156,9 +156,9 @@ class _FireworkSpark {
 class _EmojiParticle {
   final String emoji;
   final double startXFraction;
-  final double vx;
-  final double vy;
-  final double gravity;
+  final double driftX;
+  final double peakFraction;
+  final double flightDuration;
   final double size;
   final double delay;
   final double spin;
@@ -166,9 +166,9 @@ class _EmojiParticle {
   const _EmojiParticle({
     required this.emoji,
     required this.startXFraction,
-    required this.vx,
-    required this.vy,
-    required this.gravity,
+    required this.driftX,
+    required this.peakFraction,
+    required this.flightDuration,
     required this.size,
     required this.delay,
     required this.spin,
@@ -214,51 +214,51 @@ class _UpgradeCelebrationOverlayState extends State<_UpgradeCelebrationOverlay>
     super.initState();
     final rng = math.Random(20261220);
 
-    // Build 7 staggered radial firework bursts across the full 6s celebration.
+    // Build 6 long-lasting, slow-motion radial firework bursts across 6 seconds.
     _sparks = <_FireworkSpark>[];
     final burstCenters = [
-      (0.22, 0.30, 0.05),
-      (0.78, 0.27, 0.16),
-      (0.50, 0.22, 0.28),
-      (0.28, 0.40, 0.42),
-      (0.72, 0.38, 0.56),
-      (0.45, 0.30, 0.66),
-      (0.62, 0.25, 0.74),
+      (0.24, 0.28, 0.04),
+      (0.76, 0.26, 0.14),
+      (0.50, 0.22, 0.24),
+      (0.30, 0.38, 0.34),
+      (0.70, 0.36, 0.42),
+      (0.52, 0.30, 0.50),
     ];
     for (final (bx, by, delay) in burstCenters) {
       final baseColor = _palette[rng.nextInt(_palette.length)];
       for (var i = 0; i < 28; i++) {
         final angle = (math.pi * 2 * i) / 28 + rng.nextDouble() * 0.16;
-        final speed = 70 + rng.nextDouble() * 140;
+        final speed = 45 + rng.nextDouble() * 95;
         _sparks.add(
           _FireworkSpark(
             originX: bx,
             originY: by,
             vx: math.cos(angle) * speed,
-            vy: math.sin(angle) * speed - 48,
-            radius: 3.0 + rng.nextDouble() * 3.0,
+            vy: math.sin(angle) * speed - 22,
+            radius: 3.4 + rng.nextDouble() * 3.0,
             color: i.isEven ? baseColor : _palette[rng.nextInt(_palette.length)],
-            delay: delay + rng.nextDouble() * 0.04,
-            life: 0.30 + rng.nextDouble() * 0.16,
+            delay: delay + rng.nextDouble() * 0.03,
+            life: 0.46 + rng.nextDouble() * 0.12,
           ),
         );
       }
     }
 
-    // Build 2 staggered waves of parabolic smiley emoji particles rising slowly
-    // from the bottom, lingering near the apex, and drifting gracefully down.
-    _emojis = List.generate(30, (i) {
-      final isSecondWave = i >= 15;
-      final spread = (i % 15) / 14;
+    // Build 2 staggered waves of slow-motion parabolic smiley emoji particles.
+    // Uses normalized parabola 4*u*(1-u) so every emoji rises smoothly, lingers
+    // visibly near its apex, and floats gently back down on any screen size.
+    _emojis = List.generate(28, (i) {
+      final isSecondWave = i >= 14;
+      final spread = (i % 14) / 13;
       return _EmojiParticle(
         emoji: _smileys[rng.nextInt(_smileys.length)],
-        startXFraction: 0.07 + spread * 0.86 + (rng.nextDouble() - 0.5) * 0.05,
-        vx: (rng.nextDouble() - 0.5) * 95,
-        vy: -(640 + rng.nextDouble() * 190),
-        gravity: 470 + rng.nextDouble() * 100,
-        size: 28 + rng.nextDouble() * 14,
-        delay: (isSecondWave ? 0.34 : 0.0) + rng.nextDouble() * 0.18,
-        spin: (rng.nextDouble() - 0.5) * 1.8,
+        startXFraction: 0.08 + spread * 0.84 + (rng.nextDouble() - 0.5) * 0.05,
+        driftX: (rng.nextDouble() - 0.5) * 90,
+        peakFraction: 0.42 + rng.nextDouble() * 0.34,
+        flightDuration: 0.58 + rng.nextDouble() * 0.10,
+        size: 30 + rng.nextDouble() * 14,
+        delay: (isSecondWave ? 0.28 : 0.0) + rng.nextDouble() * 0.14,
+        spin: (rng.nextDouble() - 0.5) * 1.6,
       );
     });
 
@@ -386,14 +386,16 @@ class _UpgradeCelebrationOverlayState extends State<_UpgradeCelebrationOverlay>
   }
 
   Widget _buildEmojiParticle(_EmojiParticle e, double t, double w, double h) {
-    final local = t - e.delay;
-    if (local <= 0) return const SizedBox.shrink();
-    final sec = local * 5.2;
-    final x = w * e.startXFraction + e.vx * sec * 0.45;
-    final y = h + 32 + e.vy * sec + 0.5 * e.gravity * sec * sec;
-    if (y > h + 90 || y < -90) return const SizedBox.shrink();
-    final opacity = local > 0.36
-        ? (1 - (local - 0.36) / 0.22).clamp(0.0, 1.0)
+    final u = (t - e.delay) / e.flightDuration;
+    if (u <= 0 || u >= 1) return const SizedBox.shrink();
+    final x = w * e.startXFraction + e.driftX * u;
+    // Normalized parabolic arc: 0 at launch/land, 1 at apex (h * peakFraction)
+    final arc = 4 * u * (1 - u);
+    final y = h + 40 - arc * (h * e.peakFraction);
+    final opacity = u < 0.08
+        ? (u / 0.08)
+        : u > 0.78
+        ? ((1 - u) / 0.22).clamp(0.0, 1.0)
         : 1.0;
     return Positioned(
       left: x - e.size / 2,
@@ -401,7 +403,7 @@ class _UpgradeCelebrationOverlayState extends State<_UpgradeCelebrationOverlay>
       child: Opacity(
         opacity: opacity,
         child: Transform.rotate(
-          angle: e.spin * sec * 0.5,
+          angle: e.spin * u,
           child: Text(e.emoji, style: TextStyle(fontSize: e.size)),
         ),
       ),
@@ -420,19 +422,21 @@ class _FireworkPainter extends CustomPainter {
     for (final s in sparks) {
       final local = (progress - s.delay) / s.life;
       if (local <= 0 || local >= 1) continue;
-      final t = local * 1.15;
+      final t = local * 1.25;
       final x = size.width * s.originX + s.vx * t;
-      final y = size.height * s.originY + s.vy * t + 0.5 * 220 * t * t;
-      final alpha = (1 - local).clamp(0.0, 1.0);
+      final y = size.height * s.originY + s.vy * t + 0.5 * 95 * t * t;
+      final alpha = local > 0.65
+          ? ((1 - local) / 0.35).clamp(0.0, 1.0)
+          : 1.0;
       final paint = Paint()
         ..color = s.color.withValues(alpha: alpha)
         ..style = PaintingStyle.fill;
-      canvas.drawCircle(Offset(x, y), s.radius * (1 - local * 0.4), paint);
+      canvas.drawCircle(Offset(x, y), s.radius * (1 - local * 0.32), paint);
 
       // Draw a subtle glowing tail along the parabolic trajectory.
-      final pt = math.max(0.0, t - 0.08);
+      final pt = math.max(0.0, t - 0.14);
       final px = size.width * s.originX + s.vx * pt;
-      final py = size.height * s.originY + s.vy * pt + 0.5 * 220 * pt * pt;
+      final py = size.height * s.originY + s.vy * pt + 0.5 * 95 * pt * pt;
       final tailPaint = Paint()
         ..color = s.color.withValues(alpha: alpha * 0.45)
         ..strokeWidth = s.radius * 0.9
@@ -617,21 +621,12 @@ class _OnboardingGuideDialogState extends State<_OnboardingGuideDialog> {
               children: [
                 TextButton(
                   onPressed: () =>
-                      Navigator.pop(context, OnboardingGuideAction.never),
-                  style: TextButton.styleFrom(
-                    foregroundColor: c.muted,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                  ),
-                  child: const Text('不再指引', style: TextStyle(fontSize: 12.5)),
-                ),
-                TextButton(
-                  onPressed: () =>
                       Navigator.pop(context, OnboardingGuideAction.later),
                   style: TextButton.styleFrom(
-                    foregroundColor: c.ink,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    foregroundColor: c.muted,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
                   ),
-                  child: const Text('以后再说', style: TextStyle(fontSize: 12.5)),
+                  child: const Text('以后再说', style: TextStyle(fontSize: 13)),
                 ),
                 const Spacer(),
                 FilledButton(

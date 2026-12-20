@@ -85,7 +85,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('新用户功能指引'), findsOneWidget);
     expect(find.text('以后再说'), findsOneWidget);
-    expect(find.text('不再指引'), findsOneWidget);
+    expect(find.text('不再指引'), findsNothing);
 
     await tester.tap(find.text('以后再说'));
     await tester.pumpAndSettle();
@@ -93,9 +93,13 @@ void main() {
 
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('不再指引'));
+    for (var i = 0; i < 3; i++) {
+      await tester.tap(find.text('下一步'));
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('开始体验'));
     await tester.pumpAndSettle();
-    expect(result, OnboardingGuideAction.never);
+    expect(result, OnboardingGuideAction.completed);
   });
 
   testWidgets('Upgrade celebration overlay displays banner and auto-dismisses', (
