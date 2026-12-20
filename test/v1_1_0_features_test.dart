@@ -209,6 +209,9 @@ void main() {
 
     await sync.pushLedger(ledgerA);
     expect(sync.lastRevision, 1);
+    // Automatic silent push with identical content hash must be skipped (no redundant upload)
+    await sync.pushLedger(ledgerA, silent: true);
+    expect(sync.lastRevision, 1);
     expect(storedDays, 2);
     // Verify cloud payload strictly omits CVV, full card number, and local cardRef pointer
     expect(storedPayload, isNot(contains('839')));

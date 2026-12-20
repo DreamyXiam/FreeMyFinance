@@ -72,16 +72,51 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
     super.dispose();
   }
 
+  bool _reconnecting = false;
+  bool _serverDisconnected = false;
+
   Future<void> _refreshMeta() async {
     if (!widget.sync.isConnected) return;
     setState(() => _loadingMeta = true);
     try {
       final m = await widget.sync.fetchMeta();
-      if (mounted) setState(() => _meta = m);
+      if (mounted) {
+        setState(() {
+          _meta = m;
+          _serverDisconnected = false;
+        });
+      }
     } catch (_) {
-      // Offline / transient error shown via sync.lastError when syncing.
+      if (mounted) {
+        setState(() => _serverDisconnected = true);
+        if (widget.sync.lastError == null) {
+          widget.sync.setError('连接服务器失败，请点击下方重新连接');
+        }
+      }
     } finally {
       if (mounted) setState(() => _loadingMeta = false);
+    }
+  }
+
+  Future<void> _reconnectServer() async {
+    if (_reconnecting || !widget.sync.isConnected) return;
+    setState(() => _reconnecting = true);
+    try {
+      final m = await widget.sync.reconnect();
+      if (mounted) {
+        setState(() {
+          _meta = m;
+          _serverDisconnected = false;
+        });
+        _toast('已重新连接服务器');
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _serverDisconnected = true);
+        _toast('$e');
+      }
+    } finally {
+      if (mounted) setState(() => _reconnecting = false);
     }
   }
 
@@ -777,67 +812,95 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
                 ),
               ),
               const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: FilledButton.icon(
-                      onPressed: widget.sync.syncing
-                          ? null
-                          : () async {
-                              try {
-                                await widget.sync.pushLedger(widget.ledger);
-                                _toast('已上传最新账本到云端');
-                                await _refreshMeta();
-                              } catch (e) {
-                                _toast('$e');
-                              }
-                            },
-                      icon: const Icon(Icons.cloud_upload_outlined, size: 18),
-                      label: const Text('立即上传'),
-                    ),
+              if (_serverDisconnected || widget.sync.lastError != null)
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: _reconnecting || widget.sync.syncing
+                        ? null
+                        : _reconnectServer,
+                    icon: _reconnecting
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.refresh_rounded, size: 18),
+                    label: Text(_reconnecting ? '正在重新连接...' : '重新连接服务器'),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: widget.sync.syncing
-                          ? null
-                          : () async {
-                              final ok = await showDialog<bool>(
-                                context: context,
-                                builder: (ctx) => AlertDialog(
-                                  title: const Text('从云端拉取覆盖本地？'),
-                                  content: const Text('将用云端最新账本替换当前设备上的账本数据。'),
-                                  actions: [
-                                    TextButton(
-                                      onPressed: () =>
-                                          Navigator.pop(ctx, false),
-                                      child: const Text('取消'),
-                                    ),
-                                    FilledButton(
-                                      onPressed: () => Navigator.pop(ctx, true),
-                                      child: const Text('确认恢复'),
-                                    ),
-                                  ],
-                                ),
-                              );
-                              if (ok == true) {
+                )
+              else
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: widget.sync.syncing
+                            ? null
+                            : () async {
                                 try {
-                                  await widget.sync.pullAndRestore(
-                                    widget.ledger,
-                                  );
-                                  _toast('已恢复云端最新账本');
+                                  await widget.sync.pushLedger(widget.ledger);
+                                  _toast('已上传最新账本到云端');
                                   await _refreshMeta();
                                 } catch (e) {
+                                  if (mounted) {
+                                    setState(() => _serverDisconnected = true);
+                                  }
                                   _toast('$e');
                                 }
-                              }
-                            },
-                      icon: const Icon(Icons.cloud_download_outlined, size: 18),
-                      label: const Text('云端恢复'),
+                              },
+                        icon: const Icon(Icons.cloud_upload_outlined, size: 18),
+                        label: const Text('立即上传'),
+                      ),
                     ),
-                  ),
-                ],
-              ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: widget.sync.syncing
+                            ? null
+                            : () async {
+                                final ok = await showDialog<bool>(
+                                  context: context,
+                                  builder: (ctx) => AlertDialog(
+                                    title: const Text('从云端拉取覆盖本地？'),
+                                    content: const Text('将用云端最新账本替换当前设备上的账本数据。'),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () =>
+                                            Navigator.pop(ctx, false),
+                                        child: const Text('取消'),
+                                      ),
+                                      FilledButton(
+                                        onPressed: () =>
+                                            Navigator.pop(ctx, true),
+                                        child: const Text('确认恢复'),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                                if (ok == true) {
+                                  try {
+                                    await widget.sync.pullAndRestore(
+                                      widget.ledger,
+                                    );
+                                    _toast('已恢复云端最新账本');
+                                    await _refreshMeta();
+                                  } catch (e) {
+                                    if (mounted) {
+                                      setState(() => _serverDisconnected = true);
+                                    }
+                                    _toast('$e');
+                                  }
+                                }
+                              },
+                        icon: const Icon(Icons.cloud_download_outlined, size: 18),
+                        label: const Text('云端恢复'),
+                      ),
+                    ),
+                  ],
+                ),
               const SizedBox(height: 10),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,

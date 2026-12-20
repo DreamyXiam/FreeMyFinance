@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -166,6 +167,7 @@ class CloudSyncController extends ChangeNotifier {
   static const _prefAutoSync = 'cloud_sync_auto_v1';
   static const _prefLastSyncedMs = 'cloud_sync_last_ms_v1';
   static const _prefLastRevision = 'cloud_sync_last_rev_v1';
+  static const _prefLastUploadedHash = 'cloud_sync_last_hash_v1';
   static const _prefWebdavUrl = 'cloud_webdav_url_v1';
   static const _prefWebdavUser = 'cloud_webdav_user_v1';
 
@@ -188,6 +190,7 @@ class CloudSyncController extends ChangeNotifier {
   bool needsInitialResolution = false;
   DateTime? lastSyncedAt;
   int lastRevision = 0;
+  String _lastUploadedHash = '';
   String? lastError;
   SharedAiQuota? lastSharedAiQuota;
   VoidCallback? onSettingsRestored;
@@ -367,6 +370,7 @@ class CloudSyncController extends ChangeNotifier {
       webdavUser = prefs.getString(_prefWebdavUser) ?? '';
       autoSync = prefs.getBool(_prefAutoSync) ?? true;
       lastRevision = prefs.getInt(_prefLastRevision) ?? 0;
+      _lastUploadedHash = prefs.getString(_prefLastUploadedHash) ?? '';
       final ms = prefs.getInt(_prefLastSyncedMs);
       lastSyncedAt = ms == null
           ? null
@@ -457,6 +461,37 @@ class CloudSyncController extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefAutoSync, value);
     notifyListeners();
+  }
+
+  void setError(String? message) {
+    lastError = message;
+    notifyListeners();
+  }
+
+  Future<CloudMeta> reconnect() async {
+    if (!isConnected) {
+      throw const CloudSyncException('请先登录云同步账号');
+    }
+    syncing = true;
+    lastError = null;
+    notifyListeners();
+    try {
+      if (mode == CloudSyncMode.account) {
+        final ok = await checkServerHealth();
+        if (!ok) {
+          throw const CloudSyncException('服务器响应异常，请稍后重试');
+        }
+      }
+      final meta = await fetchMeta();
+      lastError = null;
+      return meta;
+    } catch (e) {
+      lastError = e is CloudSyncException ? e.message : '连接服务器失败，请检查网络后重试';
+      rethrow;
+    } finally {
+      syncing = false;
+      notifyListeners();
+    }
   }
 
   Future<bool> checkServerHealth([String? candidateUrl]) async {
@@ -746,6 +781,7 @@ class CloudSyncController extends ChangeNotifier {
     _webdavEncKey = null;
     needsInitialResolution = false;
     lastError = null;
+    _lastUploadedHash = '';
     await _vault.delete(_secJwtToken);
     await _vault.delete(_secWebdavPass);
     await _vault.delete(_secWebdavEncKey);
@@ -936,21 +972,48 @@ class CloudSyncController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<String> _computeSyncHash({
+    required String backupJson,
+    required String rulesJson,
+    required String settingsJson,
+  }) async {
+    final digest = await Sha256().hash(
+      utf8.encode('$backupJson\u0000$rulesJson\u0000$settingsJson'),
+    );
+    return digest.bytes
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+  }
+
   Future<void> pushLedger(Ledger ledger, {bool silent = false}) async {
     if (ledger.isDemo || !isConnected) return;
     if (syncing) return;
+
+    final backupJson = ledger.exportBackup(forCloudSync: true);
+    final rulesMap = await CaptureRuleStore().loadAll();
+    final rulesJson = jsonEncode(
+      rulesMap.values.map((r) => r.toJson()).toList(),
+    );
+    final daysCount = effectiveBookkeepingDays(ledger);
+    final settingsJson = await _collectSyncableSettings(ledger);
+    final contentHash = await _computeSyncHash(
+      backupJson: backupJson,
+      rulesJson: rulesJson,
+      settingsJson: settingsJson,
+    );
+
+    // Skip automatic background uploads when content hash matches the latest uploaded snapshot.
+    if (silent &&
+        _lastUploadedHash.isNotEmpty &&
+        contentHash == _lastUploadedHash) {
+      return;
+    }
+
     syncing = true;
     lastError = null;
     notifyListeners();
 
     try {
-      final backupJson = ledger.exportBackup(forCloudSync: true);
-      final rulesMap = await CaptureRuleStore().loadAll();
-      final rulesJson = jsonEncode(
-        rulesMap.values.map((r) => r.toJson()).toList(),
-      );
-      final daysCount = effectiveBookkeepingDays(ledger);
-      final settingsJson = await _collectSyncableSettings(ledger);
 
       if (mode == CloudSyncMode.account) {
         final resp = await _client
@@ -1007,9 +1070,11 @@ class CloudSyncController extends ChangeNotifier {
 
       needsInitialResolution = false;
       lastSyncedAt = DateTime.now();
+      _lastUploadedHash = contentHash;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setInt(_prefLastSyncedMs, lastSyncedAt!.millisecondsSinceEpoch);
       await prefs.setInt(_prefLastRevision, lastRevision);
+      await prefs.setString(_prefLastUploadedHash, contentHash);
     } catch (e) {
       lastError = e is CloudSyncException ? e.message : '同步失败，请检查网络连接';
       if (!silent) rethrow;
@@ -1107,9 +1172,20 @@ class CloudSyncController extends ChangeNotifier {
 
       needsInitialResolution = false;
       lastSyncedAt = DateTime.now();
+      final restoredRulesMap = await CaptureRuleStore().loadAll();
+      final restoredRulesJson = jsonEncode(
+        restoredRulesMap.values.map((r) => r.toJson()).toList(),
+      );
+      final restoredSettingsJson = await _collectSyncableSettings(ledger);
+      _lastUploadedHash = await _computeSyncHash(
+        backupJson: ledger.exportBackup(forCloudSync: true),
+        rulesJson: restoredRulesJson,
+        settingsJson: restoredSettingsJson,
+      );
       final prefs = await SharedPreferences.getInstance();
       await prefs.setInt(_prefLastSyncedMs, lastSyncedAt!.millisecondsSinceEpoch);
       await prefs.setInt(_prefLastRevision, lastRevision);
+      await prefs.setString(_prefLastUploadedHash, _lastUploadedHash);
     } catch (e) {
       _suppressNextAutoPush = false;
       lastError = e is CloudSyncException ? e.message : '恢复失败：$e';
