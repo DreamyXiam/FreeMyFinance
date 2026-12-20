@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'be_ui.dart';
@@ -193,7 +194,10 @@ class _UpgradeCelebrationOverlay extends StatefulWidget {
 
 class _UpgradeCelebrationOverlayState extends State<_UpgradeCelebrationOverlay>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl;
+  static const _durationMs = 6000;
+  late final Ticker _ticker;
+  double _progress = 0.0;
+  bool _finished = false;
   late final List<_FireworkSpark> _sparks;
   late final List<_EmojiParticle> _emojis;
 
@@ -262,20 +266,22 @@ class _UpgradeCelebrationOverlayState extends State<_UpgradeCelebrationOverlay>
       );
     });
 
-    _ctrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 6000),
-    )..addStatusListener((status) {
-        if (status == AnimationStatus.completed) {
-          widget.onDone();
-        }
-      });
-    _ctrl.forward();
+    _ticker = createTicker((elapsed) {
+      if (_finished || !mounted) return;
+      final next = (elapsed.inMilliseconds / _durationMs).clamp(0.0, 1.0);
+      setState(() => _progress = next);
+      if (next >= 1.0) {
+        _finished = true;
+        _ticker.stop();
+        widget.onDone();
+      }
+    });
+    _ticker.start();
   }
 
   @override
   void dispose() {
-    _ctrl.dispose();
+    _ticker.dispose();
     super.dispose();
   }
 
@@ -285,103 +291,98 @@ class _UpgradeCelebrationOverlayState extends State<_UpgradeCelebrationOverlay>
     final label = widget.fromVersion.isNotEmpty
         ? '已升级至 v${widget.toVersion}（原 v${widget.fromVersion}）'
         : '升级成功 · 欢迎体验 v${widget.toVersion}';
-    return AnimatedBuilder(
-      animation: _ctrl,
-      builder: (context, _) {
-        final t = _ctrl.value;
-        final bannerOpacity = t < 0.08
-            ? (t / 0.08)
-            : t > 0.88
-            ? ((1 - t) / 0.12).clamp(0.0, 1.0)
-            : 1.0;
-        final bannerOffset = t < 0.10
-            ? (1 - Curves.easeOutBack.transform((t / 0.10).clamp(0.0, 1.0))) *
-                -28
-            : 0.0;
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            IgnorePointer(
-              child: CustomPaint(
-                painter: _FireworkPainter(progress: t, sparks: _sparks),
-              ),
-            ),
-            IgnorePointer(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final w = constraints.maxWidth;
-                  final h = constraints.maxHeight;
-                  return Stack(
-                    children: [
-                      for (final e in _emojis)
-                        _buildEmojiParticle(e, t, w, h),
-                    ],
-                  );
-                },
-              ),
-            ),
-            Positioned(
-              top: MediaQuery.paddingOf(context).top + 56,
-              left: 24,
-              right: 24,
-              child: Opacity(
-                opacity: bannerOpacity,
-                child: Transform.translate(
-                  offset: Offset(0, bannerOffset),
-                  child: Center(
-                    child: Material(
-                      color: Colors.transparent,
-                      child: InkWell(
-                        onTap: widget.onDone,
+    final t = _progress;
+    final bannerOpacity = t < 0.08
+        ? (t / 0.08)
+        : t > 0.88
+        ? ((1 - t) / 0.12).clamp(0.0, 1.0)
+        : 1.0;
+    final bannerOffset = t < 0.10
+        ? (1 - Curves.easeOutBack.transform((t / 0.10).clamp(0.0, 1.0))) *
+            -28
+        : 0.0;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        IgnorePointer(
+          child: CustomPaint(
+            painter: _FireworkPainter(progress: t, sparks: _sparks),
+          ),
+        ),
+        IgnorePointer(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final w = constraints.maxWidth;
+              final h = constraints.maxHeight;
+              return Stack(
+                children: [
+                  for (final e in _emojis)
+                    _buildEmojiParticle(e, t, w, h),
+                ],
+              );
+            },
+          ),
+        ),
+        Positioned(
+          top: MediaQuery.paddingOf(context).top + 56,
+          left: 24,
+          right: 24,
+          child: Opacity(
+            opacity: bannerOpacity,
+            child: Transform.translate(
+              offset: Offset(0, bannerOffset),
+              child: Center(
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap: widget.onDone,
+                    borderRadius: BorderRadius.circular(24),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 12,
+                      ),
+                      decoration: BoxDecoration(
+                        color: c.card.withValues(alpha: 0.96),
                         borderRadius: BorderRadius.circular(24),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 12,
-                          ),
-                          decoration: BoxDecoration(
-                            color: c.card.withValues(alpha: 0.96),
-                            borderRadius: BorderRadius.circular(24),
-                            border: Border.all(
-                              color: c.accent.withValues(alpha: 0.45),
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: c.accent.withValues(alpha: 0.22),
-                                blurRadius: 20,
-                                offset: const Offset(0, 8),
-                              ),
-                            ],
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Text('🎉', style: TextStyle(fontSize: 20)),
-                              const SizedBox(width: 8),
-                              Flexible(
-                                child: Text(
-                                  label,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: c.ink,
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 13.5,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
+                        border: Border.all(
+                          color: c.accent.withValues(alpha: 0.45),
                         ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: c.accent.withValues(alpha: 0.22),
+                            blurRadius: 20,
+                            offset: const Offset(0, 8),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('🎉', style: TextStyle(fontSize: 20)),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: c.ink,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 13.5,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
                 ),
               ),
             ),
-          ],
-        );
-      },
+          ),
+        ),
+      ],
     );
   }
 
@@ -404,7 +405,13 @@ class _UpgradeCelebrationOverlayState extends State<_UpgradeCelebrationOverlay>
         opacity: opacity,
         child: Transform.rotate(
           angle: e.spin * u,
-          child: Text(e.emoji, style: TextStyle(fontSize: e.size)),
+          child: Text(
+            e.emoji,
+            style: TextStyle(
+              fontSize: e.size,
+              decoration: TextDecoration.none,
+            ),
+          ),
         ),
       ),
     );
@@ -462,6 +469,80 @@ class _GuideStep {
     required this.title,
     required this.description,
   });
+}
+
+/// Lets the user choose whether to jump to the register screen on first launch.
+/// Returns `true` for "去注册", `false` for "先离线使用".
+Future<bool> showRegisterPromptDialog(BuildContext context) async {
+  final choice = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (dialogContext) {
+      final c = BeColors.of(dialogContext);
+      return Dialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 26, vertical: 24),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+        backgroundColor: c.card,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(22, 24, 22, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 60,
+                height: 60,
+                decoration: BoxDecoration(
+                  color: c.accentSoft,
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Icon(
+                  Icons.cloud_done_outlined,
+                  size: 30,
+                  color: c.accent,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                '是否注册云同步账号？',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w800,
+                  color: c.ink,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '注册登录后可跨设备同步账本、头像与分类记忆，换机重装不丢数据；也可以选择先离线使用，随时在「我的」中登录。',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  height: 1.5,
+                  color: c.muted,
+                ),
+              ),
+              const SizedBox(height: 20),
+              Row(
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext, false),
+                    style: TextButton.styleFrom(foregroundColor: c.muted),
+                    child: const Text('先离线使用'),
+                  ),
+                  const Spacer(),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(dialogContext, true),
+                    child: const Text('去注册'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+  return choice ?? false;
 }
 
 Future<OnboardingGuideAction> showOnboardingGuideDialog(

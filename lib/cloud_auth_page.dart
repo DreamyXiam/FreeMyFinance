@@ -425,7 +425,11 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
         final c = BeColors.of(context);
         return Scaffold(
           appBar: AppBar(
-            title: Text(widget.sync.isConnected ? '云同步与账号管理' : '登录 / 注册云同步'),
+            title: Text(
+              widget.sync.isConnected
+                  ? '云同步与账号'
+                  : (widget.initialRegister ? '登录 / 注册' : '登录 / 注册云同步'),
+            ),
             actions: [
               if (widget.initialRegister && !widget.sync.isConnected)
                 TextButton(
@@ -488,8 +492,8 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
           Row(
             children: [
               for (final item in const [
-                (_AuthSubTab.login, '登录账号'),
-                (_AuthSubTab.register, '邮箱注册'),
+                (_AuthSubTab.login, '登录'),
+                (_AuthSubTab.register, '注册'),
                 (_AuthSubTab.reset, '找回密码'),
               ])
                 Expanded(
@@ -528,7 +532,7 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
                     keyboardType: TextInputType.number,
                     maxLength: 6,
                     decoration: const InputDecoration(
-                      labelText: '6 位邮箱验证码',
+                      labelText: '6 位验证码',
                       counterText: '',
                       prefixIcon: Icon(Icons.pin_outlined),
                     ),

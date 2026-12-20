@@ -362,24 +362,36 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (!mounted) return;
     }
 
-    if (plan.shouldOpenRegister || (previewUpgrade && !_cloudSync.isConnected)) {
-      await store.markInitialAuthSeen();
-      if (!mounted) return;
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => CloudAuthPage(
-            sync: _cloudSync,
-            ledger: ledger,
-            initialRegister: true,
-          ),
-        ),
-      );
+    if (plan.shouldShowOnboarding && mounted) {
+      final action = await showOnboardingGuideDialog(context);
+      await store.recordOnboardingAction(action);
       if (!mounted) return;
     }
 
-    if (plan.shouldShowOnboarding) {
-      final action = await showOnboardingGuideDialog(context);
-      await store.recordOnboardingAction(action);
+    final hasSeenAuth =
+        (await SharedPreferences.getInstance()).getBool(
+          StartupExperienceStore.prefHasSeenInitialAuth,
+        ) ??
+        false;
+    if (!mounted) return;
+    final shouldPromptRegister =
+        plan.shouldOpenRegister ||
+        (previewUpgrade && !_cloudSync.isConnected && !hasSeenAuth);
+    if (shouldPromptRegister) {
+      final goRegister = await showRegisterPromptDialog(context);
+      await store.markInitialAuthSeen();
+      if (goRegister && mounted) {
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => CloudAuthPage(
+              sync: _cloudSync,
+              ledger: ledger,
+              initialRegister: true,
+            ),
+          ),
+        );
+      }
+      if (!mounted) return;
     }
 
     _maybeRunMonthlyAutoAnalysis();
