@@ -20,9 +20,15 @@ class ReleaseHistoryEntry {
 
 const List<ReleaseHistoryEntry> releaseHistoryEntries = [
   ReleaseHistoryEntry(
-    version: '1.1.0',
+    version: '1.1.1',
     date: '2026-12-20',
     tag: '当前版本',
+    markdown: '''- 修复已知问题''',
+  ),
+  ReleaseHistoryEntry(
+    version: '1.1.0',
+    date: '2026-12-20',
+    tag: '',
     markdown: '''### 界面与导航全面重构
 - **悬浮 3 栏胶囊底栏**（`概览` · `账户` · `统计`），右上角 **`⋯`** 进入独立「我的」主页
 - **概览页与账单页合并**：顶部总余额卡（含剩余预算与日均可花）+ 可折叠收支月历 + 横向筛选胶囊与完整账单流
