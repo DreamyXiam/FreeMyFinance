@@ -1,4 +1,4 @@
-<img width="2560" height="1440" alt="image" src="https://github.com/user-attachments/assets/9195ab9c-3357-4ddf-8a73-f85fcb5b6541" /># 备用更新下载源
+# 备用更新下载源
 
 应用使用 GitHub 最新正式版 Release 判断版本。如需让用户从其他地址下载，请把下一行改为该版本 APK 的 HTTPS 直链，然后提交到 `main` 分支。
 
