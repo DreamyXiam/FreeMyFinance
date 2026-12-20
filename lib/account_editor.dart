@@ -177,6 +177,7 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
       _image = TextEditingController(),
       _lastFour = TextEditingController(),
       _cardNumber = TextEditingController(),
+      _cvv = TextEditingController(),
       _note = TextEditingController(),
       _instrument = TextEditingController(),
       _expiry = TextEditingController(),
@@ -186,6 +187,8 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
   String _previewUrl = '';
   String _iconPng = '';
   bool _saving = false, _include = true, _showNote = true;
+  bool _hasSavedCvv = false;
+  bool _clearSavedCvv = false;
   bool _iconChosenManually = false;
   Timer? _iconMatchTimer;
   int _iconMatchSerial = 0;
@@ -221,6 +224,20 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
           : _amount(a.creditLimitCents!);
       _statementDay = a.statementDay;
       _paymentDay = a.paymentDay;
+      if (_isCard) {
+        _checkSavedCvv(a.id);
+      }
+    }
+  }
+
+  Future<void> _checkSavedCvv(String accountId) async {
+    try {
+      final v = await _cardStore.read(cvvStorageRef(accountId));
+      if (mounted && v != null && v.isNotEmpty) {
+        setState(() => _hasSavedCvv = true);
+      }
+    } catch (_) {
+      // Ignore secure storage read errors during initialization.
     }
   }
 
@@ -233,6 +250,7 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
       _image,
       _lastFour,
       _cardNumber,
+      _cvv,
       _note,
       _instrument,
       _expiry,
@@ -300,6 +318,8 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
         cardNumber: _cardNumber.text.trim().isEmpty
             ? null
             : _cardNumber.text.trim(),
+        cvv: _isCard && _cvv.text.trim().isNotEmpty ? _cvv.text.trim() : null,
+        clearCvv: _isCard && _clearSavedCvv && _cvv.text.trim().isEmpty,
         update: widget.account != null,
       );
       if (_isCard && a.imageUrl.isNotEmpty) {
@@ -370,6 +390,78 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(const SnackBar(content: Text('无法读取卡号，请检查设备身份验证和安全存储')));
+      }
+    }
+  }
+
+  Future<void> _viewSavedCvv() async {
+    final a = widget.account;
+    if (a == null) return;
+    try {
+      final ok =
+          await (widget.authenticate?.call() ??
+              LocalAuthentication().authenticate(
+                localizedReason: '验证身份后查看本机保存的 CVV 安全码',
+              ));
+      if (!ok || !mounted) return;
+      final value = await _cardStore.read(cvvStorageRef(a.id));
+      if (!mounted) return;
+      if (value == null || value.isEmpty) {
+        setState(() => _hasSavedCvv = false);
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('此设备未保存 CVV 安全码')));
+        return;
+      }
+      await showDialog<void>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('本机保存的 CVV 安全码'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SelectableText(
+                value,
+                style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 3,
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                '仅加密存储于当前设备芯片级安全区，不会随云同步上传。',
+                style: TextStyle(color: beMuted, fontSize: 12),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                setState(() {
+                  _clearSavedCvv = true;
+                  _hasSavedCvv = false;
+                });
+                Navigator.pop(c);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('点击右上角保存后将清除本机 CVV')),
+                );
+              },
+              child: const Text('清除 CVV'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(c),
+              child: const Text('关闭'),
+            ),
+          ],
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('无法读取 CVV，请检查设备身份验证和安全存储')),
+        );
       }
     }
   }
@@ -669,7 +761,7 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
                   ),
                   const SizedBox(height: 8),
                   const Text(
-                    '完整卡号仅保存在本机安全存储，不包含在账本备份中。',
+                    '完整卡号与 CVV 安全码仅加密保存在本机安全存储，绝不云同步或写入备份。',
                     style: TextStyle(color: beMuted, fontSize: 12),
                   ),
                   if (widget.account?.cardRef.isNotEmpty == true)
@@ -729,6 +821,41 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
                           : '请输入 MM/YYYY';
                     },
                   ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _cvv,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    maxLength: 4,
+                    maxLengthEnforcement: MaxLengthEnforcement.enforced,
+                    obscureText: true,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    enableIMEPersonalizedLearning: false,
+                    decoration: InputDecoration(
+                      counterText: '',
+                      labelText: _hasSavedCvv
+                          ? 'CVV 安全码（留空保持本机不变，不同步云端）'
+                          : 'CVV 安全码（选填，仅存本机不同步）',
+                      hintText: '卡背 3 或 4 位安全码',
+                    ),
+                    onChanged: (_) => setState(() {}),
+                    validator: (v) {
+                      final x = (v ?? '').trim();
+                      return x.isEmpty || RegExp(r'^\d{3,4}$').hasMatch(x)
+                          ? null
+                          : '请输入 3 或 4 位数字';
+                    },
+                  ),
+                  if (_hasSavedCvv)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: _viewSavedCvv,
+                        icon: const Icon(Icons.verified_user_outlined, size: 18),
+                        label: const Text('验证身份后查看已保存 CVV'),
+                      ),
+                    ),
                 ]),
               if (_hasBilling)
                 _section(_isCredit ? '信用卡额度与账期' : '账单与账期', [

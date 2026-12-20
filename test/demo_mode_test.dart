@@ -57,8 +57,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Open tools menu and tap 演示模式
-    await tester.tap(find.byTooltip('工具与设置'));
+    // Open top-right three-dots 「我的」 page and tap 演示模式
+    await tester.tap(find.byTooltip('我的'));
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(
       find.text('演示模式'),

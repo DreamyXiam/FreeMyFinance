@@ -23,6 +23,8 @@ class SecureCardNumberStore implements CardNumberStore {
       _storage.delete(key: _key(reference));
 }
 
+String cvvStorageRef(String accountId) => 'cvv_$accountId';
+
 String _newRef() {
   final r = Random.secure();
   return List.generate(
@@ -40,21 +42,34 @@ class AccountWriter {
   Future<Account> save(
     Account a, {
     String? cardNumber,
+    String? cvv,
+    bool clearCvv = false,
     bool update = false,
   }) async {
     if (update != ledger.accounts.any((x) => x.id == a.id)) {
       throw StateError('账户状态已改变');
     }
+    if (cvv != null && cvv.isNotEmpty && !RegExp(r'^\d{3,4}$').hasMatch(cvv)) {
+      throw StateError('CVV 安全码无效');
+    }
     final old = update ? ledger.accounts.firstWhere((x) => x.id == a.id) : null;
     if (cardNumber == null || cardNumber.isEmpty) {
       if (old != null && a.cardRef != old.cardRef) throw StateError('卡号引用无效');
       if (old != null && old.cardRef.isNotEmpty && a.lastFour != old.lastFour) {
-        throw StateError('修改尾号需要重新输入完整卡号');
+        final existingSecret = await store.read(old.cardRef);
+        if (existingSecret != null && existingSecret.isNotEmpty) {
+          throw StateError('修改尾号需要重新输入完整卡号');
+        }
       }
       if (update) {
         await ledger.updateAccount(a);
       } else {
         await ledger.addAccount(a);
+      }
+      if (clearCvv) {
+        await store.delete(cvvStorageRef(a.id));
+      } else if (cvv != null && cvv.isNotEmpty) {
+        await store.write(cvvStorageRef(a.id), cvv);
       }
       return a;
     }
@@ -93,6 +108,11 @@ class AccountWriter {
       await store.delete(ref);
       rethrow;
     }
+    if (clearCvv) {
+      await store.delete(cvvStorageRef(next.id));
+    } else if (cvv != null && cvv.isNotEmpty) {
+      await store.write(cvvStorageRef(next.id), cvv);
+    }
     if (old != null && old.cardRef.isNotEmpty && old.cardRef != ref) {
       try {
         await store.delete(old.cardRef);
@@ -105,11 +125,15 @@ class AccountWriter {
 
   Future<void> delete(Account a) async {
     final secret = a.cardRef.isEmpty ? null : await store.read(a.cardRef);
+    final cvvRef = cvvStorageRef(a.id);
+    final savedCvv = await store.read(cvvRef);
     if (a.cardRef.isNotEmpty) await store.delete(a.cardRef);
+    if (savedCvv != null) await store.delete(cvvRef);
     try {
       await ledger.deleteAccount(a.id);
     } catch (_) {
       if (secret != null) await store.write(a.cardRef, secret);
+      if (savedCvv != null) await store.write(cvvRef, savedCvv);
       rethrow;
     }
   }

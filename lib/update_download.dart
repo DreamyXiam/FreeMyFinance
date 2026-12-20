@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'simple_markdown.dart';
 import 'update_checker.dart';
 
 class UpdateProgress {
@@ -137,7 +138,29 @@ class _UpdatePromptState extends State<UpdatePrompt> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(widget.update.notes.isEmpty ? '新版本已发布。' : widget.update.notes),
+            SimpleMarkdownView(
+              data: widget.update.notes.isEmpty
+                  ? '新版本已发布。'
+                  : widget.update.notes,
+            ),
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFF4E5),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFFFCC80)),
+              ),
+              child: const Text(
+                '⚠️ 升级提示：下载后请直接点击“覆盖安装”，切勿先卸载旧版！卸载应用会清除未开启云同步的本地账本。',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Color(0xFF9A3412),
+                  fontWeight: FontWeight.w600,
+                  height: 1.4,
+                ),
+              ),
+            ),
             if (progress != null) ...[
               const SizedBox(height: 16),
               LinearProgressIndicator(value: progress!.fraction),

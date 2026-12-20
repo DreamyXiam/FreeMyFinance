@@ -2,17 +2,28 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-const appVersion = '1.0.4';
+import 'cloud_sync.dart';
 
-enum UpdateSource { github, markdown }
+const appVersion = '1.1.0';
+
+enum UpdateSource { server, github, markdown }
 
 const updateSourcePreferenceKey = 'update_source';
-UpdateSource preferredUpdateSource(String? stored) =>
-    stored == 'github' ? UpdateSource.github : UpdateSource.markdown;
+UpdateSource preferredUpdateSource(String? stored) => switch (stored) {
+  'github' => UpdateSource.github,
+  'markdown' => UpdateSource.markdown,
+  _ => UpdateSource.server,
+};
 
 class AvailableUpdate {
   final String version, url, notes;
-  const AvailableUpdate(this.version, this.url, this.notes);
+  final bool forceUpdate;
+  const AvailableUpdate(
+    this.version,
+    this.url,
+    this.notes, {
+    this.forceUpdate = false,
+  });
 }
 
 class UpdateChecker {
@@ -33,6 +44,54 @@ class UpdateChecker {
   Future<AvailableUpdate?> check(
     String installedVersion, {
     UpdateSource source = UpdateSource.github,
+    String serverUrl = defaultCloudSyncServerUrl,
+  }) async {
+    if (source == UpdateSource.server) {
+      return _checkFromServer(installedVersion, serverUrl);
+    }
+    return _checkFromGithub(installedVersion, source: source);
+  }
+
+  Future<AvailableUpdate?> _checkFromServer(
+    String installedVersion,
+    String rawServerUrl,
+  ) async {
+    var base = rawServerUrl.trim();
+    while (base.endsWith('/')) {
+      base = base.substring(0, base.length - 1);
+    }
+    final response = await client
+        .get(Uri.parse('$base/api/v1/app/update'))
+        .timeout(const Duration(seconds: 6));
+    if (response.statusCode != 200) throw const FormatException('更新源不可用');
+    final data = jsonDecode(utf8.decode(response.bodyBytes));
+    if (data is! Map<String, dynamic>) throw const FormatException('更新响应无效');
+    final version = ((data['version'] as String?) ?? '')
+        .trim()
+        .replaceFirst(RegExp(r'^v'), '');
+    if (version.isEmpty || _compare(version, installedVersion) <= 0) {
+      return null;
+    }
+    final rawUrl = ((data['download_url'] as String?) ?? '').trim();
+    final candidate = Uri.tryParse(rawUrl);
+    if (candidate == null ||
+        candidate.scheme != 'https' ||
+        candidate.host.isEmpty ||
+        candidate.userInfo.isNotEmpty ||
+        !candidate.path.toLowerCase().endsWith('.apk')) {
+      throw const FormatException('服务端下发的 APK 下载链接无效');
+    }
+    return AvailableUpdate(
+      version,
+      candidate.toString(),
+      (data['notes'] as String?) ?? '',
+      forceUpdate: data['force_update'] == true,
+    );
+  }
+
+  Future<AvailableUpdate?> _checkFromGithub(
+    String installedVersion, {
+    required UpdateSource source,
   }) async {
     final response = await client
         .get(

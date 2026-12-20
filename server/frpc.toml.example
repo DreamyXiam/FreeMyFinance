@@ -1,0 +1,21 @@
+# =====================================================================
+# Windows Server 内网机 frpc.toml 配置示例
+# 将本机 127.0.0.1:8765 穿透至公网 frps 服务器
+# =====================================================================
+
+serverAddr = "你的公网frps服务器IP"
+serverPort = 7000
+auth.method = "token"
+auth.token = "你的高强度frp通讯密钥"
+
+# 自动重连与心跳保活（适合 Windows Server 7x24 小时长期运行）
+loginFailExit = false
+transport.heartbeatInterval = 30
+transport.heartbeatTimeout = 90
+
+[[proxies]]
+name = "freemyfinance-sync"
+type = "http"
+localIP = "127.0.0.1"
+localPort = 8765
+customDomains = ["sync.sitmc.club"]

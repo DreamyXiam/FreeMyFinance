@@ -85,7 +85,7 @@ jobs:
       - run: flutter pub get
 
       - name: Build Android release APK
-        run: flutter build apk --release
+        run: flutter build apk --release --target-platform android-arm64 --split-debug-info=build/debug-info
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4

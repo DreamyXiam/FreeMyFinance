@@ -22,7 +22,7 @@ void main() {
     expect(find.text('概览'), findsOneWidget);
     await t.tap(find.text('账户'));
     await t.pumpAndSettle();
-    expect(selected, 2);
+    expect(selected, 1);
     expect(
       t.getSemantics(find.text('账户')),
       matchesSemantics(

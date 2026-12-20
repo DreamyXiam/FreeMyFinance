@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'cloud_sync.dart';
 import 'update_checker.dart';
 import 'update_download.dart';
 
@@ -12,7 +13,8 @@ class UpdateSettingsPage extends StatefulWidget {
 }
 
 class _UpdateSettingsPageState extends State<UpdateSettingsPage> {
-  UpdateSource source = UpdateSource.markdown;
+  UpdateSource source = UpdateSource.server;
+  String serverUrl = defaultCloudSyncServerUrl;
   bool checking = false;
   String? status;
 
@@ -21,10 +23,17 @@ class _UpdateSettingsPageState extends State<UpdateSettingsPage> {
     super.initState();
     SharedPreferences.getInstance().then((prefs) {
       if (mounted) {
+        final storedUrl = prefs.getString('cloud_sync_server_url_v1');
         setState(() {
           source = preferredUpdateSource(
             prefs.getString(updateSourcePreferenceKey),
           );
+          if (storedUrl != null &&
+              storedUrl.isNotEmpty &&
+              storedUrl != 'https://sync.sitmc.club' &&
+              !storedUrl.contains('frp-six.com:42599')) {
+            serverUrl = storedUrl;
+          }
         });
       }
     });
@@ -48,10 +57,14 @@ class _UpdateSettingsPageState extends State<UpdateSettingsPage> {
     });
     final checker = UpdateChecker();
     try {
-      final update = await checker.check(appVersion, source: source);
+      final update = await checker.check(
+        appVersion,
+        source: source,
+        serverUrl: serverUrl,
+      );
       if (mounted) {
         setState(
-          () => status = update == null ? '当前已是最新版' : '发现 ${update.version}',
+          () => status = update == null ? '当前已是最新版' : '发现新版本 ${update.version}',
         );
         if (update != null) {
           await showDialog<void>(
@@ -61,7 +74,7 @@ class _UpdateSettingsPageState extends State<UpdateSettingsPage> {
         }
       }
     } catch (_) {
-      if (mounted) setState(() => status = '检查失败，请确认网络或仓库中的备用链接');
+      if (mounted) setState(() => status = '检查失败，请确认网络或切换更新源后重试');
     } finally {
       checker.close();
       if (mounted) setState(() => checking = false);
@@ -86,23 +99,23 @@ class _UpdateSettingsPageState extends State<UpdateSettingsPage> {
           },
           child: Column(
             children: [
-              const RadioListTile<UpdateSource>(
-                title: Text('GitHub Release'),
-                subtitle: Text('从 GitHub 官方发布页下载'),
-                value: UpdateSource.github,
+              RadioListTile<UpdateSource>(
+                title: const Text('官方国内直连源（推荐）'),
+                subtitle: Text(
+                  '直接从 $serverUrl/api/v1/app/update 获取精简 JSON（无需访问 GitHub）',
+                ),
+                value: UpdateSource.server,
               ),
               const RadioListTile<UpdateSource>(
-                title: Text('仓库内的备用链接'),
-                subtitle: Text(
-                  '读取 update_sources.md 的 download_url；新版本号仍以 GitHub Release 为准',
-                ),
-                value: UpdateSource.markdown,
+                title: Text('GitHub Release'),
+                subtitle: Text('从 GitHub 官方发布页检查并下载'),
+                value: UpdateSource.github,
               ),
             ],
           ),
         ),
         const SizedBox(height: 12),
-        const Text('备用下载链接由仓库维护者填写。未配置或无效时，请切换回 GitHub。'),
+        const Text('国内直连源仅传输几百字节版本信息，APK 安装包通过外部高速直链（如 Cloudreve 网盘）分发，升级时请直接覆盖安装。'),
         const SizedBox(height: 20),
         FilledButton.icon(
           onPressed: checking ? null : checkNow,

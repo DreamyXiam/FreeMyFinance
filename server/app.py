@@ -1,0 +1,1464 @@
+"""FreeMyFinance Cloud Sync Server (FastAPI + SQLite WAL + AES-256-GCM at rest).
+
+Designed for lightweight Windows Server self-hosting behind frp / reverse proxy.
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+import secrets
+import smtplib
+import sqlite3
+import threading
+import time
+import urllib.request
+from contextlib import asynccontextmanager, contextmanager
+from email.header import Header as MimeHeader
+from email.message import EmailMessage
+from email.utils import formataddr, parseaddr
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from typing import Any, Literal
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from pydantic import BaseModel, Field
+
+from frpc_supervisor import FrpcSupervisor
+
+APP_VERSION = "1.1.0"
+STARTED_AT = time.time()
+
+logger = logging.getLogger("freemyfinance.sync")
+logger.setLevel(logging.INFO)
+if not logger.handlers:
+    _console = logging.StreamHandler()
+    _console.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+    logger.addHandler(_console)
+
+EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}$")
+MAX_PAYLOAD_BYTES = 12 * 1024 * 1024  # 12 MB
+MAX_HISTORY_PER_USER = 10
+MAX_LOCAL_BACKUPS = 7
+CODE_TTL_SECONDS = 600  # 10 minutes
+CODE_COOLDOWN_SECONDS = 60
+TOKEN_TTL_SECONDS = 90 * 86400  # 90 days
+LOGIN_MAX_FAILURES = 5
+LOGIN_LOCK_SECONDS = 900  # 15 minutes
+
+
+def _load_dotenv_if_present() -> None:
+    env_path = Path(__file__).resolve().parent / ".env"
+    if not env_path.exists():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        v = v.strip().strip('"').strip("'")
+        if k and k not in os.environ:
+            os.environ[k] = v
+
+
+_load_dotenv_if_present()
+
+
+class Settings:
+    def __init__(self) -> None:
+        base_dir = Path(__file__).resolve().parent
+        self.host = os.environ.get("HOST", "127.0.0.1").strip() or "127.0.0.1"
+        self.port = int(os.environ.get("PORT", "8765"))
+        self.db_path = Path(os.environ.get("FMF_DB_PATH", str(base_dir / "data" / "sync.db")))
+        self.jwt_secret = os.environ.get("FMF_JWT_SECRET", "").strip()
+        self.storage_secret = os.environ.get("FMF_STORAGE_SECRET", "").strip()
+        self.admin_password = os.environ.get("FMF_ADMIN_PASSWORD", "").strip()
+        self.dev_mode = os.environ.get("FMF_DEV_MODE", "0").lower() in ("1", "true", "yes")
+        self.allow_registration = os.environ.get("FMF_ALLOW_REGISTRATION", "1").lower() not in (
+            "0",
+            "false",
+            "no",
+        )
+        raw_proxies = os.environ.get("FMF_TRUSTED_PROXIES", "127.0.0.1,::1,localhost,testclient")
+        self.trusted_proxies = {p.strip() for p in raw_proxies.split(",") if p.strip()}
+
+        self.smtp_host = os.environ.get("SMTP_HOST", "").strip()
+        self.smtp_port = int(os.environ.get("SMTP_PORT", "465"))
+        self.smtp_user = os.environ.get("SMTP_USER", "").strip()
+        self.smtp_pass = os.environ.get("SMTP_PASS", "").strip()
+        self.smtp_from = os.environ.get("SMTP_FROM", self.smtp_user).strip()
+        self.smtp_ssl = os.environ.get("SMTP_SSL", "true").lower() in ("1", "true", "yes")
+
+        # Optional server-side off-site disaster recovery via WebDAV (e.g. Cloudreve https://cloud.sitmc.club/dav)
+        self.webdav_url = os.environ.get("WEBDAV_BACKUP_URL", "").strip().rstrip("/")
+        self.webdav_user = os.environ.get("WEBDAV_BACKUP_USER", "").strip()
+        self.webdav_pass = os.environ.get("WEBDAV_BACKUP_PASS", "").strip()
+
+        self.data_dir = self.db_path.parent
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.log_dir = self.data_dir / "logs"
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        self.log_file = self.log_dir / "sync_server.log"
+        self.backup_dir = self.data_dir / "backups"
+        self.backup_dir.mkdir(parents=True, exist_ok=True)
+
+        self.secret_file = self.data_dir / ".server_secrets.json"
+        persisted: dict[str, Any] = {}
+        if self.secret_file.exists():
+            try:
+                persisted = json.loads(self.secret_file.read_text(encoding="utf-8"))
+            except Exception:
+                persisted = {}
+
+        dirty = False
+        if not self.jwt_secret:
+            self.jwt_secret = persisted.get("jwt_secret") or secrets.token_urlsafe(48)
+            persisted["jwt_secret"] = self.jwt_secret
+            dirty = True
+        if not self.storage_secret:
+            self.storage_secret = persisted.get("storage_secret") or secrets.token_urlsafe(48)
+            persisted["storage_secret"] = self.storage_secret
+            dirty = True
+        if not self.admin_password:
+            self.admin_password = persisted.get("admin_password") or secrets.token_urlsafe(16)
+            persisted["admin_password"] = self.admin_password
+            dirty = True
+        if "allow_registration" in persisted and "FMF_ALLOW_REGISTRATION" not in os.environ:
+            self.allow_registration = bool(persisted["allow_registration"])
+        if dirty:
+            self.secret_file.write_text(
+                json.dumps(persisted, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+        self.aes_key = hashlib.sha256(self.storage_secret.encode("utf-8")).digest()
+        self._configure_file_logger()
+
+    def _configure_file_logger(self) -> None:
+        target = str(self.log_file.resolve())
+        for h in list(logger.handlers):
+            if isinstance(h, RotatingFileHandler):
+                if getattr(h, "baseFilename", None) == target:
+                    return
+                logger.removeHandler(h)
+                h.close()
+        fh = RotatingFileHandler(
+            self.log_file,
+            maxBytes=5 * 1024 * 1024,
+            backupCount=5,
+            encoding="utf-8",
+        )
+        fh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+        logger.addHandler(fh)
+
+    def set_allow_registration(self, allow: bool) -> None:
+        self.allow_registration = allow
+        persisted: dict[str, Any] = {}
+        if self.secret_file.exists():
+            try:
+                persisted = json.loads(self.secret_file.read_text(encoding="utf-8"))
+            except Exception:
+                persisted = {}
+        persisted["allow_registration"] = allow
+        self.secret_file.write_text(
+            json.dumps(persisted, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+
+_settings = Settings()
+_rate_lock = threading.Lock()
+_ip_send_history: dict[str, list[float]] = {}
+_failed_logins: dict[str, list[float]] = {}
+_backup_lock = threading.Lock()
+_last_auto_backup_day: str = ""
+
+
+def get_settings() -> Settings:
+    return _settings
+
+
+def reload_settings_for_tests() -> None:
+    global _settings, _last_auto_backup_day
+    with _rate_lock:
+        _ip_send_history.clear()
+        _failed_logins.clear()
+    _last_auto_backup_day = ""
+    _settings = Settings()
+    _init_db()
+
+
+@contextmanager
+def get_db():
+    conn = sqlite3.connect(str(_settings.db_path), timeout=15.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _init_db() -> None:
+    with get_db() as db:
+        db.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                password_hash TEXT NOT NULL,
+                password_salt TEXT NOT NULL,
+                nickname TEXT NOT NULL DEFAULT '',
+                avatar TEXT NOT NULL DEFAULT '',
+                token_version INTEGER NOT NULL DEFAULT 1,
+                is_disabled INTEGER NOT NULL DEFAULT 0,
+                last_login_at INTEGER,
+                last_sync_at INTEGER,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS email_codes (
+                email TEXT NOT NULL COLLATE NOCASE,
+                purpose TEXT NOT NULL,
+                code_hash TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                sent_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                PRIMARY KEY (email, purpose)
+            );
+
+            CREATE TABLE IF NOT EXISTS ledger_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                revision INTEGER NOT NULL,
+                encrypted_payload BLOB NOT NULL,
+                encrypted_rules BLOB,
+                encrypted_settings BLOB,
+                account_count INTEGER NOT NULL DEFAULT 0,
+                entry_count INTEGER NOT NULL DEFAULT 0,
+                bookkeeping_days INTEGER NOT NULL DEFAULT 0,
+                device_name TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                UNIQUE (user_id, revision)
+            );
+            CREATE INDEX IF NOT EXISTS idx_snapshots_user_rev
+                ON ledger_snapshots(user_id, revision DESC);
+
+            CREATE TABLE IF NOT EXISTS app_update_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                version TEXT NOT NULL DEFAULT '1.1.0',
+                download_url TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                force_update INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+            """
+        )
+        existing_cols = {
+            row["name"] for row in db.execute("PRAGMA table_info(users)").fetchall()
+        }
+        if "avatar" not in existing_cols:
+            db.execute("ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''")
+        if "is_disabled" not in existing_cols:
+            db.execute("ALTER TABLE users ADD COLUMN is_disabled INTEGER NOT NULL DEFAULT 0")
+        if "last_login_at" not in existing_cols:
+            db.execute("ALTER TABLE users ADD COLUMN last_login_at INTEGER")
+        if "last_sync_at" not in existing_cols:
+            db.execute("ALTER TABLE users ADD COLUMN last_sync_at INTEGER")
+
+        snap_cols = {
+            row["name"] for row in db.execute("PRAGMA table_info(ledger_snapshots)").fetchall()
+        }
+        if "encrypted_settings" not in snap_cols:
+            db.execute("ALTER TABLE ledger_snapshots ADD COLUMN encrypted_settings BLOB")
+        if "bookkeeping_days" not in snap_cols:
+            db.execute(
+                "ALTER TABLE ledger_snapshots ADD COLUMN bookkeeping_days INTEGER NOT NULL DEFAULT 0"
+            )
+
+
+_init_db()
+
+
+# --- Networking, Rate Limits & Backup Helpers ---
+
+
+def _extract_client_ip(request: Request) -> str:
+    direct = request.client.host if request.client else "unknown"
+    if direct in _settings.trusted_proxies or "*" in _settings.trusted_proxies:
+        xff = request.headers.get("x-forwarded-for", "").strip()
+        if xff:
+            first_hop = xff.split(",")[0].strip()
+            if first_hop:
+                return first_hop
+        xri = request.headers.get("x-real-ip", "").strip()
+        if xri:
+            return xri
+    return direct
+
+
+def _check_ip_rate_limit(ip: str) -> None:
+    now = time.time()
+    # Local TCP tunnels (e.g. SakuraFrp TCP mode) forward all users from 127.0.0.1 without X-Forwarded-For;
+    # per-email 60s cooldown still protects individual mailboxes, so allow a higher aggregate ceiling on loopback.
+    hourly_cap = 120 if ip in _settings.trusted_proxies else 20
+    with _rate_lock:
+        recent = [t for t in _ip_send_history.get(ip, []) if now - t < 3600]
+        if len(recent) >= hourly_cap:
+            raise HTTPException(status_code=429, detail="验证码请求过于频繁，请 1 小时后再试")
+        recent.append(now)
+        _ip_send_history[ip] = recent
+
+
+def _check_login_allowed(bucket_key: str) -> None:
+    now = time.time()
+    with _rate_lock:
+        recent = [t for t in _failed_logins.get(bucket_key, []) if now - t < LOGIN_LOCK_SECONDS]
+        _failed_logins[bucket_key] = recent
+        if len(recent) >= LOGIN_MAX_FAILURES:
+            wait_min = max(1, int((LOGIN_LOCK_SECONDS - (now - recent[0])) // 60) + 1)
+            raise HTTPException(
+                status_code=429,
+                detail=f"密码连续错误次数过多，已临时锁定，请 {wait_min} 分钟后再试或通过邮箱重置密码",
+            )
+
+
+def _record_login_failure(bucket_key: str) -> None:
+    now = time.time()
+    with _rate_lock:
+        recent = [t for t in _failed_logins.get(bucket_key, []) if now - t < LOGIN_LOCK_SECONDS]
+        recent.append(now)
+        _failed_logins[bucket_key] = recent
+
+
+def _clear_login_failures(*bucket_keys: str) -> None:
+    with _rate_lock:
+        for k in bucket_keys:
+            _failed_logins.pop(k, None)
+
+
+def perform_sqlite_hot_backup(tag: str = "") -> Path:
+    """Create a consistent online backup of the WAL SQLite database."""
+    stamp = tag or dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    dest_path = _settings.backup_dir / f"sync-{stamp}.db"
+    with _backup_lock:
+        src = sqlite3.connect(str(_settings.db_path), timeout=15.0)
+        dst = sqlite3.connect(str(dest_path))
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+        backups = sorted(
+            _settings.backup_dir.glob("sync-*.db"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for old in backups[MAX_LOCAL_BACKUPS:]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    logger.info("SQLite hot backup created: %s (%d bytes)", dest_path.name, dest_path.stat().st_size)
+    return dest_path
+
+
+def _maybe_daily_auto_backup() -> None:
+    global _last_auto_backup_day
+    today = dt.datetime.now().strftime("%Y%m%d")
+    if _last_auto_backup_day == today:
+        return
+    _last_auto_backup_day = today
+    try:
+        perform_sqlite_hot_backup(tag=today)
+    except Exception:
+        logger.warning("Daily SQLite hot backup failed", exc_info=True)
+
+
+# --- Crypto & Auth Helpers ---
+
+
+def _hash_password(password: str, salt_hex: str | None = None) -> tuple[str, str]:
+    salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 310_000)
+    return digest.hex(), salt.hex()
+
+
+def _verify_password(password: str, expected_hex: str, salt_hex: str) -> bool:
+    actual_hex, _ = _hash_password(password, salt_hex)
+    return hmac.compare_digest(actual_hex, expected_hex)
+
+
+def _hash_otp(email: str, purpose: str, code: str) -> str:
+    msg = f"{email.lower()}:{purpose}:{code}".encode("utf-8")
+    return hmac.new(_settings.jwt_secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(text: str) -> bytes:
+    pad = "=" * ((4 - len(text) % 4) % 4)
+    return base64.urlsafe_b64decode(text + pad)
+
+
+def _issue_token(user_id: int, email: str, token_version: int) -> str:
+    now = int(time.time())
+    header = _b64url_encode(json.dumps({"alg": "HS256", "typ": "JWT"}).encode("utf-8"))
+    payload = _b64url_encode(
+        json.dumps(
+            {
+                "sub": user_id,
+                "email": email.lower(),
+                "tv": token_version,
+                "iat": now,
+                "exp": now + TOKEN_TTL_SECONDS,
+            }
+        ).encode("utf-8")
+    )
+    signing_input = f"{header}.{payload}".encode("ascii")
+    sig = _b64url_encode(
+        hmac.new(_settings.jwt_secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
+    )
+    return f"{header}.{payload}.{sig}"
+
+
+def _decode_token(token: str) -> dict[str, Any]:
+    parts = token.split(".")
+    if len(parts) != 3:
+        raise HTTPException(status_code=401, detail="登录凭证无效，请重新登录")
+    signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
+    expected_sig = _b64url_encode(
+        hmac.new(_settings.jwt_secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
+    )
+    if not hmac.compare_digest(parts[2], expected_sig):
+        raise HTTPException(status_code=401, detail="登录凭证签名无效，请重新登录")
+    try:
+        claims = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="登录凭证格式损坏") from exc
+    if int(claims.get("exp", 0)) < int(time.time()):
+        raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
+    return claims
+
+
+def _encrypt_blob(plaintext: str) -> bytes:
+    aes = AESGCM(_settings.aes_key)
+    nonce = secrets.token_bytes(12)
+    ct = aes.encrypt(nonce, plaintext.encode("utf-8"), b"FreeMyFinanceCloud:v1")
+    return nonce + ct
+
+
+def _decrypt_blob(blob: bytes) -> str:
+    if len(blob) < 28:
+        raise ValueError("Encrypted blob truncated")
+    aes = AESGCM(_settings.aes_key)
+    pt = aes.decrypt(blob[:12], blob[12:], b"FreeMyFinanceCloud:v1")
+    return pt.decode("utf-8")
+
+
+def _build_from_header() -> tuple[str, str]:
+    """Return RFC-compliant (From header, envelope sender email) compatible with QQ/163/Exmail."""
+    raw_from = _settings.smtp_from or _settings.smtp_user
+    disp_name, addr = parseaddr(raw_from)
+    envelope_addr = addr or _settings.smtp_user
+    if not disp_name:
+        disp_name = "FreeMyFinance"
+    encoded_name = str(MimeHeader(disp_name, "utf-8"))
+    return formataddr((encoded_name, envelope_addr)), envelope_addr
+
+
+def _deliver_email_message(msg: EmailMessage, envelope_from: str, to_email: str) -> None:
+    if _settings.smtp_ssl:
+        with smtplib.SMTP_SSL(_settings.smtp_host, _settings.smtp_port, timeout=15) as server:
+            if _settings.smtp_user:
+                server.login(_settings.smtp_user, _settings.smtp_pass)
+            server.send_message(msg, from_addr=envelope_from, to_addrs=[to_email])
+    else:
+        with smtplib.SMTP(_settings.smtp_host, _settings.smtp_port, timeout=15) as server:
+            server.ehlo()
+            if server.has_extn("starttls"):
+                server.starttls()
+                server.ehlo()
+            if _settings.smtp_user:
+                server.login(_settings.smtp_user, _settings.smtp_pass)
+            server.send_message(msg, from_addr=envelope_from, to_addrs=[to_email])
+
+
+def _send_smtp_email(to_email: str, code: str, purpose: str) -> None:
+    action_label = "注册账号" if purpose == "register" else "重置密码"
+    if not _settings.smtp_host:
+        if _settings.dev_mode:
+            logger.info("[DEV_MODE] Email OTP for %s (%s): %s", to_email, purpose, code)
+            return
+        raise HTTPException(status_code=503, detail="服务端尚未配置 SMTP 发信邮箱")
+
+    from_header, envelope_from = _build_from_header()
+    msg = EmailMessage()
+    msg["Subject"] = f"【FreeMyFinance】您的{action_label}验证码：{code}"
+    msg["From"] = from_header
+    msg["To"] = to_email
+    msg.set_content(
+        f"您好！\n\n您正在 FreeMyFinance 进行{action_label}操作。\n"
+        f"您的 6 位验证码为：{code}\n\n"
+        f"验证码 10 分钟内有效，如非本人操作请忽略本邮件。"
+    )
+    msg.add_alternative(
+        f"""
+        <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:460px;margin:0 auto;padding:24px;border-radius:16px;background:#f7fbfb;border:1px solid #d9efed;">
+          <div style="color:#39C5BB;font-weight:800;font-size:18px;">FreeMyFinance 云同步</div>
+          <p style="color:#1e293b;font-size:14px;margin-top:14px;">您正在进行<strong>{action_label}</strong>，请在应用内输入以下验证码：</p>
+          <div style="margin:18px 0;padding:14px 20px;background:#ffffff;border-radius:12px;text-align:center;font-size:28px;font-weight:800;letter-spacing:6px;color:#0f172a;border:1px solid #bce8e4;">
+            {code}
+          </div>
+          <p style="color:#64748b;font-size:12px;">验证码 10 分钟内有效，请勿泄露给他人。如非本人操作请直接忽略。</p>
+        </div>
+        """,
+        subtype="html",
+    )
+
+    try:
+        _deliver_email_message(msg, envelope_from, to_email)
+        logger.info("Sent OTP email (%s) to %s", purpose, to_email)
+    except Exception as exc:
+        logger.exception("Failed to send SMTP email to %s", to_email)
+        raise HTTPException(status_code=502, detail="验证码邮件发送失败，请稍后重试") from exc
+
+
+def _backup_encrypted_snapshot_to_webdav(user_id: int, revision: int, blob: bytes) -> None:
+    if not (_settings.webdav_url and _settings.webdav_user and _settings.webdav_pass):
+        return
+    try:
+        auth = base64.b64encode(
+            f"{_settings.webdav_user}:{_settings.webdav_pass}".encode("utf-8")
+        ).decode("ascii")
+        target = f"{_settings.webdav_url}/fmf_user_{user_id}_latest.enc"
+        req = urllib.request.Request(
+            target,
+            data=blob,
+            method="PUT",
+            headers={
+                "Authorization": f"Basic {auth}",
+                "Content-Type": "application/octet-stream",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            logger.info("WebDAV off-site backup user=%s rev=%s status=%s", user_id, revision, resp.status)
+    except Exception:
+        logger.warning("WebDAV off-site backup failed for user=%s rev=%s", user_id, revision, exc_info=True)
+
+
+def get_current_user(authorization: str | None = Header(default=None)) -> sqlite3.Row:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="请先登录云账号")
+    token = authorization[7:].strip()
+    claims = _decode_token(token)
+    with get_db() as db:
+        row = db.execute("SELECT * FROM users WHERE id = ?", (int(claims["sub"]),)).fetchone()
+    if not row:
+        raise HTTPException(status_code=401, detail="登录状态已失效，请重新登录")
+    if int(row["is_disabled"] or 0) != 0:
+        raise HTTPException(status_code=403, detail="该账号已被管理员冻结")
+    if int(row["token_version"]) != int(claims.get("tv", -1)):
+        raise HTTPException(status_code=401, detail="登录状态已失效，请重新登录")
+    return row
+
+
+def require_admin(
+    request: Request,
+    x_admin_token: str | None = Header(default=None),
+) -> None:
+    client_ip = _extract_client_ip(request)
+    bucket = f"admin:{client_ip}"
+    _check_login_allowed(bucket)
+    provided = (x_admin_token or "").strip()
+    if not provided or not hmac.compare_digest(provided, _settings.admin_password):
+        _record_login_failure(bucket)
+        raise HTTPException(status_code=401, detail="管理员密钥错误")
+    _clear_login_failures(bucket)
+
+
+# --- Schemas ---
+
+
+class SendCodeRequest(BaseModel):
+    email: str
+    purpose: Literal["register", "reset"] = "register"
+
+
+class RegisterRequest(BaseModel):
+    email: str
+    code: str = Field(min_length=6, max_length=6)
+    password: str = Field(min_length=8, max_length=128)
+    nickname: str = Field(default="", max_length=32)
+    avatar: str = Field(default="", max_length=280000)
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str = Field(min_length=1, max_length=128)
+
+
+class ResetPasswordRequest(BaseModel):
+    email: str
+    code: str = Field(min_length=6, max_length=6)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class ChangePasswordRequest(BaseModel):
+    old_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+
+
+class ProfileUpdateRequest(BaseModel):
+    nickname: str | None = Field(default=None, max_length=32)
+    avatar: str | None = Field(default=None, max_length=280000)
+
+
+class LedgerPushRequest(BaseModel):
+    payload: str
+    rules_json: str = ""
+    settings_json: str = Field(default="", max_length=512000)
+    account_count: int = Field(default=0, ge=0, le=10000)
+    entry_count: int = Field(default=0, ge=0, le=1000000)
+    bookkeeping_days: int = Field(default=0, ge=0, le=100000)
+    device_name: str = Field(default="", max_length=64)
+
+
+class AdminTestEmailRequest(BaseModel):
+    email: str
+
+
+class AdminRegistrationToggleRequest(BaseModel):
+    allow: bool
+
+
+class AdminUserStatusRequest(BaseModel):
+    disabled: bool
+
+
+class AdminAppUpdateRequest(BaseModel):
+    version: str = Field(min_length=5, max_length=20)
+    download_url: str = Field(default="", max_length=500)
+    notes: str = Field(default="", max_length=2000)
+    force_update: bool = False
+
+
+# --- App & Routes ---
+
+
+_frpc = FrpcSupervisor(
+    base_dir=Path(__file__).resolve().parent,
+    data_dir=_settings.data_dir,
+    local_service_port=_settings.port,
+)
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    _frpc.local_service_port = _settings.port
+    _frpc.data_dir = _settings.data_dir
+    _frpc.cert_dir = _settings.data_dir / "certs"
+    _frpc.log_path = _settings.data_dir / "logs" / "frpc.log"
+    _frpc.start()
+    try:
+        yield
+    finally:
+        _frpc.stop()
+
+
+app = FastAPI(title="FreeMyFinance Cloud Sync API", version=APP_VERSION, lifespan=_lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=512)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type", "X-Admin-Token"],
+)
+
+
+def _normalize_email(raw: str) -> str:
+    email = raw.strip().lower()
+    if not EMAIL_RE.match(email) or len(email) > 120:
+        raise HTTPException(status_code=400, detail="请输入有效的邮箱地址")
+    return email
+
+
+def _validate_avatar_value(raw: str) -> str:
+    v = raw.strip()
+    if not v:
+        return ""
+    if len(v) > 280000:
+        raise HTTPException(status_code=413, detail="头像图片过大，请选择较小的图片")
+    if v.startswith("preset:") or v.startswith("data:image/"):
+        return v
+    raise HTTPException(status_code=400, detail="不支持的头像格式")
+
+
+def _user_dict(row: sqlite3.Row) -> dict[str, Any]:
+    nickname = (row["nickname"] or "").strip()
+    if not nickname:
+        nickname = row["email"].split("@")[0]
+    avatar = row["avatar"] if "avatar" in row.keys() and row["avatar"] else ""
+    return {
+        "id": int(row["id"]),
+        "email": row["email"],
+        "nickname": nickname,
+        "avatar": avatar,
+        "created_at": int(row["created_at"]),
+    }
+
+
+def _consume_email_code(db: sqlite3.Connection, email: str, purpose: str, code: str) -> None:
+    now = int(time.time())
+    db.execute("DELETE FROM email_codes WHERE expires_at < ?", (now - 60,))
+    row = db.execute(
+        "SELECT * FROM email_codes WHERE email = ? AND purpose = ?",
+        (email, purpose),
+    ).fetchone()
+    if not row or int(row["expires_at"]) < now:
+        raise HTTPException(status_code=400, detail="验证码不存在或已过期，请重新获取")
+    if int(row["attempts"]) >= 5:
+        db.execute("DELETE FROM email_codes WHERE email = ? AND purpose = ?", (email, purpose))
+        raise HTTPException(status_code=400, detail="验证码错误次数过多，请重新获取")
+    expected = row["code_hash"]
+    actual = _hash_otp(email, purpose, code.strip())
+    if not hmac.compare_digest(actual, expected):
+        db.execute(
+            "UPDATE email_codes SET attempts = attempts + 1 WHERE email = ? AND purpose = ?",
+            (email, purpose),
+        )
+        raise HTTPException(status_code=400, detail="验证码不正确")
+    db.execute("DELETE FROM email_codes WHERE email = ? AND purpose = ?", (email, purpose))
+
+
+def _format_uptime(seconds: float) -> str:
+    sec = max(0, int(seconds))
+    days, rem = divmod(sec, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins, s = divmod(rem, 60)
+    if days > 0:
+        return f"{days}天 {hours}小时 {mins}分"
+    if hours > 0:
+        return f"{hours}小时 {mins}分"
+    return f"{mins}分 {s}秒"
+
+
+def _db_total_bytes() -> int:
+    total = 0
+    for suffix in ("", "-wal", "-shm"):
+        p = Path(f"{_settings.db_path}{suffix}")
+        if p.exists():
+            total += p.stat().st_size
+    return total
+
+
+# --- JSON Status & Health Endpoints (No Web HTML UI) ---
+
+
+@app.get("/")
+def public_status_json() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "service": "FreeMyFinance Sync",
+        "version": APP_VERSION,
+        "allow_registration": _settings.allow_registration,
+        "uptime_seconds": int(time.time() - STARTED_AT),
+    }
+
+
+def _get_app_update_dict() -> dict[str, Any]:
+    with get_db() as db:
+        row = db.execute("SELECT * FROM app_update_config WHERE id = 1").fetchone()
+    if not row:
+        return {
+            "version": APP_VERSION,
+            "download_url": "",
+            "notes": "",
+            "force_update": False,
+            "updated_at": 0,
+        }
+    return {
+        "version": str(row["version"] or APP_VERSION).strip(),
+        "download_url": str(row["download_url"] or "").strip(),
+        "notes": str(row["notes"] or ""),
+        "force_update": bool(row["force_update"]),
+        "updated_at": int(row["updated_at"] or 0),
+    }
+
+
+@app.get("/api/v1/health")
+def health() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "service": "FreeMyFinance Sync",
+        "version": APP_VERSION,
+        "allow_registration": _settings.allow_registration,
+        "uptime_seconds": int(time.time() - STARTED_AT),
+        "frpc": _frpc.status_dict(),
+    }
+
+
+@app.get("/api/v1/app/update")
+def get_public_app_update() -> dict[str, Any]:
+    """Compact JSON (~200 bytes) direct-check endpoint for China users (avoids GitHub API)."""
+    return _get_app_update_dict()
+
+
+# --- Client Auth & Account Lifecycle ---
+
+
+@app.post("/api/v1/auth/send-code")
+def send_code(req: SendCodeRequest, request: Request) -> dict[str, Any]:
+    if req.purpose == "register" and not _settings.allow_registration:
+        raise HTTPException(status_code=403, detail="当前节点已暂停新用户注册，请联系管理员")
+    email = _normalize_email(req.email)
+    client_ip = _extract_client_ip(request)
+    _check_ip_rate_limit(client_ip)
+    now = int(time.time())
+
+    with get_db() as db:
+        db.execute("DELETE FROM email_codes WHERE expires_at < ?", (now - 60,))
+        existing_user = db.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
+        if req.purpose == "register" and existing_user:
+            raise HTTPException(status_code=409, detail="该邮箱已注册，请直接登录")
+        if req.purpose == "reset" and not existing_user:
+            raise HTTPException(status_code=404, detail="该邮箱尚未注册")
+
+        prev = db.execute(
+            "SELECT sent_at FROM email_codes WHERE email = ? AND purpose = ?",
+            (email, req.purpose),
+        ).fetchone()
+        if prev and now - int(prev["sent_at"]) < CODE_COOLDOWN_SECONDS:
+            wait_s = CODE_COOLDOWN_SECONDS - (now - int(prev["sent_at"]))
+            raise HTTPException(status_code=429, detail=f"发送太频繁，请 {wait_s} 秒后再试")
+
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        code_hash = _hash_otp(email, req.purpose, code)
+        db.execute(
+            """
+            INSERT INTO email_codes(email, purpose, code_hash, attempts, sent_at, expires_at)
+            VALUES (?, ?, ?, 0, ?, ?)
+            ON CONFLICT(email, purpose) DO UPDATE SET
+                code_hash = excluded.code_hash,
+                attempts = 0,
+                sent_at = excluded.sent_at,
+                expires_at = excluded.expires_at
+            """,
+            (email, req.purpose, code_hash, now, now + CODE_TTL_SECONDS),
+        )
+
+    _send_smtp_email(email, code, req.purpose)
+    resp: dict[str, Any] = {"ok": True, "expires_in": CODE_TTL_SECONDS}
+    if _settings.dev_mode and not _settings.smtp_host:
+        resp["dev_code"] = code
+    return resp
+
+
+@app.post("/api/v1/auth/register")
+def register(req: RegisterRequest) -> dict[str, Any]:
+    if not _settings.allow_registration:
+        raise HTTPException(status_code=403, detail="当前节点已暂停新用户注册，请联系管理员")
+    email = _normalize_email(req.email)
+    nickname = req.nickname.strip() or email.split("@")[0]
+    avatar = _validate_avatar_value(req.avatar)
+    now = int(time.time())
+    pw_hash, pw_salt = _hash_password(req.password)
+
+    with get_db() as db:
+        if db.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone():
+            raise HTTPException(status_code=409, detail="该邮箱已注册，请直接登录")
+        _consume_email_code(db, email, "register", req.code)
+        cur = db.execute(
+            """
+            INSERT INTO users(
+                email, password_hash, password_salt, nickname, avatar, token_version,
+                is_disabled, last_login_at, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, 1, 0, ?, ?)
+            """,
+            (email, pw_hash, pw_salt, nickname, avatar, now, now),
+        )
+        user_id = int(cur.lastrowid)
+        row = db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+
+    logger.info("Registered new user id=%s email=%s", user_id, email)
+    token = _issue_token(user_id, email, 1)
+    return {"token": token, "user": _user_dict(row)}
+
+
+@app.post("/api/v1/auth/login")
+def login(req: LoginRequest, request: Request) -> dict[str, Any]:
+    email = _normalize_email(req.email)
+    client_ip = _extract_client_ip(request)
+    email_bucket = f"acct:{email}"
+    enforce_ip_bucket = client_ip not in _settings.trusted_proxies
+    ip_bucket = f"ip:{client_ip}"
+    _check_login_allowed(email_bucket)
+    if enforce_ip_bucket:
+        _check_login_allowed(ip_bucket)
+
+    with get_db() as db:
+        row = db.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+    if not row or not _verify_password(req.password, row["password_hash"], row["password_salt"]):
+        _record_login_failure(email_bucket)
+        if enforce_ip_bucket:
+            _record_login_failure(ip_bucket)
+        raise HTTPException(status_code=401, detail="邮箱或密码错误")
+    if int(row["is_disabled"] or 0) != 0:
+        raise HTTPException(status_code=403, detail="该账号已被管理员冻结")
+
+    _clear_login_failures(email_bucket, ip_bucket)
+    now = int(time.time())
+    with get_db() as db:
+        db.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (now, int(row["id"])))
+
+    token = _issue_token(int(row["id"]), row["email"], int(row["token_version"]))
+    return {"token": token, "user": _user_dict(row)}
+
+
+@app.post("/api/v1/auth/reset-password")
+def reset_password(req: ResetPasswordRequest) -> dict[str, Any]:
+    email = _normalize_email(req.email)
+    pw_hash, pw_salt = _hash_password(req.new_password)
+    with get_db() as db:
+        row = db.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="该邮箱尚未注册")
+        if int(row["is_disabled"] or 0) != 0:
+            raise HTTPException(status_code=403, detail="该账号已被管理员冻结")
+        _consume_email_code(db, email, "reset", req.code)
+        next_tv = int(row["token_version"]) + 1
+        db.execute(
+            "UPDATE users SET password_hash = ?, password_salt = ?, token_version = ? WHERE id = ?",
+            (pw_hash, pw_salt, next_tv, int(row["id"])),
+        )
+        updated = db.execute("SELECT * FROM users WHERE id = ?", (int(row["id"]),)).fetchone()
+
+    _clear_login_failures(f"acct:{email}")
+    logger.info("Password reset via OTP for user id=%s email=%s", updated["id"], email)
+    token = _issue_token(int(updated["id"]), updated["email"], next_tv)
+    return {"token": token, "user": _user_dict(updated)}
+
+
+@app.post("/api/v1/auth/change-password")
+def change_password(
+    req: ChangePasswordRequest,
+    user: sqlite3.Row = Depends(get_current_user),
+) -> dict[str, Any]:
+    if not _verify_password(req.old_password, user["password_hash"], user["password_salt"]):
+        raise HTTPException(status_code=400, detail="原密码不正确")
+    pw_hash, pw_salt = _hash_password(req.new_password)
+    next_tv = int(user["token_version"]) + 1
+    uid = int(user["id"])
+    with get_db() as db:
+        db.execute(
+            "UPDATE users SET password_hash = ?, password_salt = ?, token_version = ? WHERE id = ?",
+            (pw_hash, pw_salt, next_tv, uid),
+        )
+        updated = db.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+    token = _issue_token(uid, updated["email"], next_tv)
+    return {"token": token, "user": _user_dict(updated)}
+
+
+@app.get("/api/v1/auth/me")
+def get_me(user: sqlite3.Row = Depends(get_current_user)) -> dict[str, Any]:
+    return {"user": _user_dict(user)}
+
+
+@app.patch("/api/v1/auth/profile")
+def update_profile(
+    req: ProfileUpdateRequest,
+    user: sqlite3.Row = Depends(get_current_user),
+) -> dict[str, Any]:
+    uid = int(user["id"])
+    next_nickname = (user["nickname"] or "").strip()
+    next_avatar = user["avatar"] if "avatar" in user.keys() and user["avatar"] else ""
+
+    if req.nickname is not None:
+        trimmed = req.nickname.strip()
+        if not trimmed:
+            raise HTTPException(status_code=400, detail="昵称不能为空")
+        next_nickname = trimmed
+    if req.avatar is not None:
+        next_avatar = _validate_avatar_value(req.avatar)
+
+    with get_db() as db:
+        db.execute(
+            "UPDATE users SET nickname = ?, avatar = ? WHERE id = ?",
+            (next_nickname, next_avatar, uid),
+        )
+        updated = db.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+    return {"user": _user_dict(updated)}
+
+
+@app.delete("/api/v1/auth/account")
+def delete_own_account(
+    req: DeleteAccountRequest,
+    user: sqlite3.Row = Depends(get_current_user),
+) -> dict[str, Any]:
+    if not _verify_password(req.password, user["password_hash"], user["password_salt"]):
+        raise HTTPException(status_code=400, detail="密码验证失败，无法注销账号")
+    uid = int(user["id"])
+    email = user["email"]
+    with get_db() as db:
+        db.execute("DELETE FROM users WHERE id = ?", (uid,))
+        db.execute("DELETE FROM email_codes WHERE email = ?", (email,))
+    logger.info("User self-deleted account id=%s email=%s", uid, email)
+    return {"ok": True}
+
+
+# --- Ledger Sync Endpoints ---
+
+
+@app.get("/api/v1/sync/meta")
+def sync_meta(user: sqlite3.Row = Depends(get_current_user)) -> dict[str, Any]:
+    uid = int(user["id"])
+    with get_db() as db:
+        rows = db.execute(
+            """
+            SELECT revision, account_count, entry_count, bookkeeping_days, device_name, created_at
+            FROM ledger_snapshots
+            WHERE user_id = ?
+            ORDER BY revision DESC
+            LIMIT ?
+            """,
+            (uid, MAX_HISTORY_PER_USER),
+        ).fetchall()
+    if not rows:
+        return {
+            "has_data": False,
+            "latest_revision": 0,
+            "updated_at": None,
+            "account_count": 0,
+            "entry_count": 0,
+            "bookkeeping_days": 0,
+            "device_name": "",
+            "user": _user_dict(user),
+            "snapshots": [],
+        }
+    latest = rows[0]
+    return {
+        "has_data": True,
+        "latest_revision": int(latest["revision"]),
+        "updated_at": int(latest["created_at"]),
+        "account_count": int(latest["account_count"]),
+        "entry_count": int(latest["entry_count"]),
+        "bookkeeping_days": int(latest["bookkeeping_days"] or 0),
+        "device_name": latest["device_name"],
+        "user": _user_dict(user),
+        "snapshots": [
+            {
+                "revision": int(r["revision"]),
+                "account_count": int(r["account_count"]),
+                "entry_count": int(r["entry_count"]),
+                "bookkeeping_days": int(r["bookkeeping_days"] or 0),
+                "device_name": r["device_name"],
+                "updated_at": int(r["created_at"]),
+            }
+            for r in rows
+        ],
+    }
+
+
+@app.put("/api/v1/sync/ledger")
+def push_ledger(
+    req: LedgerPushRequest,
+    background_tasks: BackgroundTasks,
+    user: sqlite3.Row = Depends(get_current_user),
+) -> dict[str, Any]:
+    raw_bytes = len(req.payload.encode("utf-8"))
+    if raw_bytes == 0 or raw_bytes > MAX_PAYLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="账本数据大小超出限制")
+    try:
+        parsed = json.loads(req.payload)
+        if not isinstance(parsed, dict) or parsed.get("format") != "FreeMyFinance":
+            raise ValueError("Invalid format")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="上传的账本格式无效") from exc
+
+    # Defense-in-depth privacy guard: strip any accidental CVV / full card secrets before encrypting.
+    accounts_list = parsed.get("accounts")
+    sanitized_changed = False
+    if isinstance(accounts_list, list):
+        for acct in accounts_list:
+            if isinstance(acct, dict):
+                for forbidden in ("cvv", "CVV", "securityCode", "cardNumber", "fullCardNumber"):
+                    if forbidden in acct:
+                        acct.pop(forbidden, None)
+                        sanitized_changed = True
+                if acct.get("cardRef"):
+                    acct["cardRef"] = ""
+                    sanitized_changed = True
+    clean_payload = (
+        json.dumps(parsed, ensure_ascii=False) if sanitized_changed else req.payload
+    )
+
+    enc_payload = _encrypt_blob(clean_payload)
+    enc_rules = _encrypt_blob(req.rules_json) if req.rules_json else None
+    enc_settings = _encrypt_blob(req.settings_json) if req.settings_json else None
+    now = int(time.time())
+    uid = int(user["id"])
+
+    with get_db() as db:
+        cur = db.execute(
+            "SELECT COALESCE(MAX(revision), 0) AS max_rev FROM ledger_snapshots WHERE user_id = ?",
+            (uid,),
+        ).fetchone()
+        next_rev = int(cur["max_rev"]) + 1
+        db.execute(
+            """
+            INSERT INTO ledger_snapshots(
+                user_id, revision, encrypted_payload, encrypted_rules, encrypted_settings,
+                account_count, entry_count, bookkeeping_days, device_name, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                uid,
+                next_rev,
+                enc_payload,
+                enc_rules,
+                enc_settings,
+                req.account_count,
+                req.entry_count,
+                req.bookkeeping_days,
+                req.device_name.strip(),
+                now,
+            ),
+        )
+        db.execute("UPDATE users SET last_sync_at = ? WHERE id = ?", (now, uid))
+        db.execute(
+            """
+            DELETE FROM ledger_snapshots
+            WHERE user_id = ? AND revision NOT IN (
+                SELECT revision FROM ledger_snapshots
+                WHERE user_id = ?
+                ORDER BY revision DESC
+                LIMIT ?
+            )
+            """,
+            (uid, uid, MAX_HISTORY_PER_USER),
+        )
+
+    background_tasks.add_task(_backup_encrypted_snapshot_to_webdav, uid, next_rev, enc_payload)
+    background_tasks.add_task(_maybe_daily_auto_backup)
+    return {
+        "ok": True,
+        "revision": next_rev,
+        "updated_at": now,
+        "account_count": req.account_count,
+        "entry_count": req.entry_count,
+        "bookkeeping_days": req.bookkeeping_days,
+    }
+
+
+@app.get("/api/v1/sync/ledger")
+def pull_ledger(
+    revision: int | None = Query(default=None, ge=1),
+    user: sqlite3.Row = Depends(get_current_user),
+) -> dict[str, Any]:
+    uid = int(user["id"])
+    with get_db() as db:
+        if revision is None:
+            row = db.execute(
+                """
+                SELECT * FROM ledger_snapshots
+                WHERE user_id = ?
+                ORDER BY revision DESC
+                LIMIT 1
+                """,
+                (uid,),
+            ).fetchone()
+        else:
+            row = db.execute(
+                "SELECT * FROM ledger_snapshots WHERE user_id = ? AND revision = ?",
+                (uid, revision),
+            ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="云端暂无已保存的账本记录")
+    try:
+        payload = _decrypt_blob(bytes(row["encrypted_payload"]))
+        rules_json = (
+            _decrypt_blob(bytes(row["encrypted_rules"])) if row["encrypted_rules"] else ""
+        )
+        settings_json = (
+            _decrypt_blob(bytes(row["encrypted_settings"]))
+            if "encrypted_settings" in row.keys() and row["encrypted_settings"]
+            else ""
+        )
+    except Exception as exc:
+        logger.exception("Failed to decrypt snapshot user=%s", uid)
+        raise HTTPException(status_code=500, detail="云端账本解密失败，请检查服务端密钥") from exc
+
+    return {
+        "revision": int(row["revision"]),
+        "updated_at": int(row["created_at"]),
+        "account_count": int(row["account_count"]),
+        "entry_count": int(row["entry_count"]),
+        "bookkeeping_days": int(row["bookkeeping_days"] or 0)
+        if "bookkeeping_days" in row.keys()
+        else 0,
+        "device_name": row["device_name"],
+        "payload": payload,
+        "rules_json": rules_json,
+        "settings_json": settings_json,
+        "user": _user_dict(user),
+    }
+
+
+@app.delete("/api/v1/sync/snapshots/{revision}")
+def delete_snapshot(
+    revision: int,
+    user: sqlite3.Row = Depends(get_current_user),
+) -> dict[str, Any]:
+    uid = int(user["id"])
+    with get_db() as db:
+        cur = db.execute(
+            "DELETE FROM ledger_snapshots WHERE user_id = ? AND revision = ?",
+            (uid, revision),
+        )
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=404, detail="指定的历史快照不存在")
+    return {"ok": True, "deleted_revision": revision}
+
+
+# --- Admin Management APIs (Metadata Only — Never Decrypts User Ledgers) ---
+
+
+@app.get("/api/v1/admin/overview", dependencies=[Depends(require_admin)])
+def admin_overview() -> dict[str, Any]:
+    with get_db() as db:
+        user_count = int(db.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"])
+        snap_count = int(db.execute("SELECT COUNT(*) AS c FROM ledger_snapshots").fetchone()["c"])
+    backups = sorted(
+        (p.name for p in _settings.backup_dir.glob("sync-*.db")),
+        reverse=True,
+    )
+    uptime_s = time.time() - STARTED_AT
+    return {
+        "version": APP_VERSION,
+        "uptime_seconds": int(uptime_s),
+        "uptime_human": _format_uptime(uptime_s),
+        "user_count": user_count,
+        "snapshot_count": snap_count,
+        "db_total_bytes": _db_total_bytes(),
+        "smtp_configured": bool(_settings.smtp_host),
+        "webdav_configured": bool(
+            _settings.webdav_url and _settings.webdav_user and _settings.webdav_pass
+        ),
+        "dev_mode": _settings.dev_mode,
+        "allow_registration": _settings.allow_registration,
+        "frpc": _frpc.status_dict(),
+        "backups": backups,
+    }
+
+
+@app.get("/api/v1/admin/users", dependencies=[Depends(require_admin)])
+def admin_list_users() -> dict[str, Any]:
+    with get_db() as db:
+        rows = db.execute(
+            """
+            SELECT
+                u.id,
+                u.email,
+                u.nickname,
+                u.is_disabled,
+                u.created_at,
+                u.last_login_at,
+                u.last_sync_at,
+                COUNT(s.id) AS snapshot_count,
+                COALESCE(MAX(s.revision), 0) AS latest_revision,
+                COALESCE(
+                    SUM(
+                        LENGTH(s.encrypted_payload)
+                        + COALESCE(LENGTH(s.encrypted_rules), 0)
+                        + COALESCE(LENGTH(s.encrypted_settings), 0)
+                    ),
+                    0
+                ) AS encrypted_bytes,
+                (
+                    SELECT s2.device_name
+                    FROM ledger_snapshots s2
+                    WHERE s2.user_id = u.id
+                    ORDER BY s2.revision DESC
+                    LIMIT 1
+                ) AS latest_device,
+                (
+                    SELECT s2.created_at
+                    FROM ledger_snapshots s2
+                    WHERE s2.user_id = u.id
+                    ORDER BY s2.revision DESC
+                    LIMIT 1
+                ) AS latest_snap_at
+            FROM users u
+            LEFT JOIN ledger_snapshots s ON s.user_id = u.id
+            GROUP BY u.id
+            ORDER BY u.id DESC
+            """
+        ).fetchall()
+    return {
+        "users": [
+            {
+                "id": int(r["id"]),
+                "email": r["email"],
+                "nickname": (r["nickname"] or "").strip() or r["email"].split("@")[0],
+                "is_disabled": bool(r["is_disabled"]),
+                "created_at": int(r["created_at"]),
+                "last_login_at": int(r["last_login_at"]) if r["last_login_at"] else None,
+                "latest_sync_at": int(r["latest_snap_at"] or r["last_sync_at"] or 0) or None,
+                "snapshot_count": int(r["snapshot_count"]),
+                "latest_revision": int(r["latest_revision"]),
+                "latest_device": r["latest_device"] or "",
+                "encrypted_bytes": int(r["encrypted_bytes"]),
+            }
+            for r in rows
+        ]
+    }
+
+
+@app.patch("/api/v1/admin/users/{user_id}/status", dependencies=[Depends(require_admin)])
+def admin_set_user_status(user_id: int, req: AdminUserStatusRequest) -> dict[str, Any]:
+    with get_db() as db:
+        row = db.execute("SELECT id, email, token_version FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="用户不存在")
+        next_tv = int(row["token_version"]) + (1 if req.disabled else 0)
+        db.execute(
+            "UPDATE users SET is_disabled = ?, token_version = ? WHERE id = ?",
+            (1 if req.disabled else 0, next_tv, user_id),
+        )
+    logger.info("Admin updated user id=%s email=%s disabled=%s", user_id, row["email"], req.disabled)
+    return {"ok": True, "id": user_id, "is_disabled": req.disabled}
+
+
+@app.delete("/api/v1/admin/users/{user_id}", dependencies=[Depends(require_admin)])
+def admin_delete_user(user_id: int) -> dict[str, Any]:
+    with get_db() as db:
+        row = db.execute("SELECT email FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="用户不存在")
+        db.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        db.execute("DELETE FROM email_codes WHERE email = ?", (row["email"],))
+    logger.info("Admin deleted user id=%s email=%s", user_id, row["email"])
+    return {"ok": True}
+
+
+@app.post("/api/v1/admin/test-email", dependencies=[Depends(require_admin)])
+def admin_test_email(req: AdminTestEmailRequest) -> dict[str, Any]:
+    to_email = _normalize_email(req.email)
+    if not _settings.smtp_host:
+        if _settings.dev_mode:
+            logger.info("[DEV_MODE] Admin test email simulated to %s", to_email)
+            return {"ok": True, "message": f"当前为开发模式（未填 SMTP_HOST），已在日志模拟发送至 {to_email}"}
+        raise HTTPException(status_code=400, detail="尚未在 server/.env 配置 SMTP_HOST")
+
+    from_header, envelope_from = _build_from_header()
+    msg = EmailMessage()
+    msg["Subject"] = "【FreeMyFinance】SMTP 发信连通性测试成功"
+    msg["From"] = from_header
+    msg["To"] = to_email
+    msg.set_content(
+        "恭喜！您的 FreeMyFinance Windows Server 云同步后端 SMTP 邮箱配置已连通，验证码发信功能可正常使用。"
+    )
+    try:
+        _deliver_email_message(msg, envelope_from, to_email)
+        logger.info("Admin SMTP test succeeded to %s", to_email)
+        return {"ok": True, "message": f"测试邮件已成功发送至 {to_email}，请查收收件箱或垃圾箱"}
+    except Exception as exc:
+        logger.exception("Admin SMTP test failed to %s", to_email)
+        raise HTTPException(status_code=502, detail=f"SMTP 发送失败：{exc}") from exc
+
+
+@app.post("/api/v1/admin/backup", dependencies=[Depends(require_admin)])
+def admin_trigger_backup() -> dict[str, Any]:
+    dest = perform_sqlite_hot_backup()
+    return {
+        "ok": True,
+        "filename": dest.name,
+        "size_bytes": dest.stat().st_size,
+    }
+
+
+@app.post("/api/v1/admin/registration", dependencies=[Depends(require_admin)])
+def admin_toggle_registration(req: AdminRegistrationToggleRequest) -> dict[str, Any]:
+    _settings.set_allow_registration(req.allow)
+    logger.info("Admin toggled allow_registration=%s", req.allow)
+    return {"ok": True, "allow_registration": _settings.allow_registration}
+
+
+@app.get("/api/v1/admin/app-update", dependencies=[Depends(require_admin)])
+def admin_get_app_update() -> dict[str, Any]:
+    return _get_app_update_dict()
+
+
+@app.put("/api/v1/admin/app-update", dependencies=[Depends(require_admin)])
+def admin_set_app_update(req: AdminAppUpdateRequest) -> dict[str, Any]:
+    version = req.version.strip().lstrip("vV")
+    if not re.match(r"^\d+\.\d+\.\d+$", version):
+        raise HTTPException(status_code=400, detail="版本号格式必须为 x.y.z（例如 1.1.1）")
+    download_url = req.download_url.strip()
+    if download_url:
+        if not (download_url.startswith("https://") or download_url.startswith("http://")):
+            raise HTTPException(status_code=400, detail="下载地址必须以 https:// 开头（建议放 Cloudreve 网盘）")
+        if not download_url.lower().split("?")[0].endswith(".apk"):
+            raise HTTPException(status_code=400, detail="下载地址需指向 .apk 直链")
+    now = int(time.time())
+    with get_db() as db:
+        db.execute(
+            """
+            INSERT INTO app_update_config (id, version, download_url, notes, force_update, updated_at)
+            VALUES (1, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                version = excluded.version,
+                download_url = excluded.download_url,
+                notes = excluded.notes,
+                force_update = excluded.force_update,
+                updated_at = excluded.updated_at
+            """,
+            (version, download_url, req.notes.strip(), 1 if req.force_update else 0, now),
+        )
+    logger.info("Admin published app update v%s -> %s", version, download_url or "(empty)")
+    return {"ok": True, "update": _get_app_update_dict()}
+
+
+@app.get("/api/v1/admin/logs", dependencies=[Depends(require_admin)])
+def admin_tail_logs(lines: int = Query(default=100, ge=10, le=500)) -> dict[str, Any]:
+    if not _settings.log_file.exists():
+        return {"lines": []}
+    content = _settings.log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+    return {"lines": content[-lines:]}
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    logger.info(
+        "Starting FreeMyFinance Sync Server v%s on http://%s:%d (Admin UI: http://127.0.0.1:%d/admin)",
+        APP_VERSION,
+        _settings.host,
+        _settings.port,
+        _settings.port,
+    )
+    uvicorn.run("app:app", host=_settings.host, port=_settings.port, reload=False)

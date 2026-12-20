@@ -1,0 +1,1057 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import 'be_ui.dart';
+import 'cloud_sync.dart';
+import 'launcher_icon_switcher.dart';
+import 'ledger.dart';
+import 'theme_controller.dart';
+import 'user_avatar.dart';
+
+enum _AuthSubTab { login, register, reset }
+
+class CloudAuthPage extends StatefulWidget {
+  final CloudSyncController sync;
+  final Ledger ledger;
+
+  const CloudAuthPage({super.key, required this.sync, required this.ledger});
+
+  @override
+  State<CloudAuthPage> createState() => _CloudAuthPageState();
+}
+
+class _CloudAuthPageState extends State<CloudAuthPage> {
+  bool _useWebDav = false;
+  _AuthSubTab _subTab = _AuthSubTab.login;
+  bool _busy = false;
+  bool _obscurePassword = true;
+  int _cooldown = 0;
+  Timer? _cooldownTimer;
+  CloudMeta? _meta;
+  bool _loadingMeta = false;
+
+  final _emailCtrl = TextEditingController();
+  final _codeCtrl = TextEditingController();
+  final _passwordCtrl = TextEditingController();
+  final _nicknameCtrl = TextEditingController();
+
+  final _webdavUrlCtrl = TextEditingController(
+    text: 'https://cloud.sitmc.club/dav',
+  );
+  final _webdavUserCtrl = TextEditingController();
+  final _webdavPassCtrl = TextEditingController();
+  final _webdavEncCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.sync.webdavUrl.isNotEmpty) {
+      _webdavUrlCtrl.text = widget.sync.webdavUrl;
+    }
+    if (widget.sync.webdavUser.isNotEmpty) {
+      _webdavUserCtrl.text = widget.sync.webdavUser;
+    }
+    if (widget.sync.email.isNotEmpty) {
+      _emailCtrl.text = widget.sync.email;
+    }
+    if (widget.sync.isConnected) {
+      _refreshMeta();
+    }
+  }
+
+  @override
+  void dispose() {
+    _cooldownTimer?.cancel();
+    _emailCtrl.dispose();
+    _codeCtrl.dispose();
+    _passwordCtrl.dispose();
+    _nicknameCtrl.dispose();
+    _webdavUrlCtrl.dispose();
+    _webdavUserCtrl.dispose();
+    _webdavPassCtrl.dispose();
+    _webdavEncCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refreshMeta() async {
+    if (!widget.sync.isConnected) return;
+    setState(() => _loadingMeta = true);
+    try {
+      final m = await widget.sync.fetchMeta();
+      if (mounted) setState(() => _meta = m);
+    } catch (_) {
+      // Offline / transient error shown via sync.lastError when syncing.
+    } finally {
+      if (mounted) setState(() => _loadingMeta = false);
+    }
+  }
+
+  void _startCooldown([int seconds = 60]) {
+    _cooldownTimer?.cancel();
+    setState(() => _cooldown = seconds);
+    _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      if (_cooldown <= 1) {
+        t.cancel();
+        setState(() => _cooldown = 0);
+      } else {
+        setState(() => _cooldown -= 1);
+      }
+    });
+  }
+
+  void _toast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> _editServerUrlDialog() async {
+    final ctrl = TextEditingController(text: widget.sync.serverUrl);
+    var testing = false;
+    String? statusMsg;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('云同步服务器地址'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '默认已内置官方云同步节点，也可切换为自建 frp 穿透地址或局域网联调地址。',
+                style: TextStyle(fontSize: 12),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: ctrl,
+                autocorrect: false,
+                decoration: InputDecoration(
+                  labelText: '服务器地址',
+                  hintText: defaultCloudSyncServerUrl,
+                  suffixIcon: IconButton(
+                    tooltip: '恢复默认节点',
+                    icon: const Icon(Icons.restore_rounded, size: 18),
+                    onPressed: () => setDialogState(() {
+                      ctrl.text = defaultCloudSyncServerUrl;
+                      statusMsg = null;
+                    }),
+                  ),
+                ),
+              ),
+              if (statusMsg != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  statusMsg!,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: statusMsg!.startsWith('✅')
+                        ? BeColors.of(ctx).success
+                        : BeColors.of(ctx).danger,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: testing
+                  ? null
+                  : () async {
+                      setDialogState(() {
+                        testing = true;
+                        statusMsg = '正在测试连接...';
+                      });
+                      try {
+                        final ok = await widget.sync.checkServerHealth(
+                          ctrl.text,
+                        );
+                        setDialogState(
+                          () => statusMsg = ok
+                              ? '✅ 服务连接正常！'
+                              : '❌ 服务响应异常，请核对地址',
+                        );
+                      } catch (e) {
+                        setDialogState(() => statusMsg = '❌ 无法连接：$e');
+                      } finally {
+                        setDialogState(() => testing = false);
+                      }
+                    },
+              child: const Text('测试连接'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                try {
+                  await widget.sync.setServerUrl(ctrl.text);
+                  if (ctx.mounted) Navigator.pop(ctx);
+                  _toast('已更新同步服务器地址');
+                } on CloudSyncException catch (e) {
+                  setDialogState(() => statusMsg = '❌ ${e.message}');
+                }
+              },
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _handleSendCode() async {
+    final email = _emailCtrl.text.trim();
+    if (email.isEmpty || !email.contains('@')) {
+      _toast('请先填写正确的邮箱地址');
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      final devCode = await widget.sync.sendEmailCode(
+        emailAddress: email,
+        purpose: _subTab == _AuthSubTab.reset ? 'reset' : 'register',
+      );
+      _startCooldown(60);
+      if (devCode != null && devCode.isNotEmpty) {
+        _codeCtrl.text = devCode;
+        _toast('开发调试模式：已自动填入验证码 $devCode');
+      } else {
+        _toast('验证码已发送至 $email，请查收邮件');
+      }
+    } on CloudSyncException catch (e) {
+      _toast(e.message);
+    } catch (_) {
+      _toast('无法连接同步服务器，请检查网络或右上角服务器地址');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _handleAfterConnected(CloudMeta meta) async {
+    if (!mounted) return;
+    if (widget.ledger.isDemo) {
+      _toast('登录成功（当前处于演示模式，退出演示后将同步真实账本）');
+      await _refreshMeta();
+      return;
+    }
+    final localEmpty =
+        widget.ledger.accounts.isEmpty && widget.ledger.entries.isEmpty;
+    if (meta.hasData) {
+      final daysHint = meta.bookkeepingDays > 0
+          ? '、记账 ${meta.bookkeepingDays} 天'
+          : '';
+      final summary = meta.latestRevision > 0
+          ? '检测到云端已有第 #${meta.latestRevision} 版备份（${meta.accountCount} 个账户、${meta.entryCount} 笔账单$daysHint，含头像与应用偏好设置）。'
+          : '检测到云端已有保存的账本与应用设置备份。';
+      final action = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: const Text('发现云端账本'),
+          content: Text(
+            localEmpty
+                ? '$summary\n\n当前本地账本为空，是否立即将云端账本恢复到本机？'
+                : '$summary\n\n请选择要保留的数据方向：',
+          ),
+          actions: [
+            if (!localEmpty)
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, 'push'),
+                child: const Text('用本机覆盖云端'),
+              ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'pull'),
+              child: const Text('从云端恢复到本机'),
+            ),
+          ],
+        ),
+      );
+      if (action == 'pull') {
+        await widget.sync.pullAndRestore(widget.ledger);
+        _toast('已从云端完整恢复账本数据！');
+      } else if (action == 'push') {
+        await widget.sync.pushLedger(widget.ledger);
+        _toast('已将当前本地账本上传至云端');
+      }
+    } else if (!localEmpty) {
+      await widget.sync.pushLedger(widget.ledger);
+      _toast('登录成功，已自动将本地账本备份至云端！');
+    } else {
+      _toast('账号连接成功！之后记账将自动同步到云端');
+    }
+    await _refreshMeta();
+  }
+
+  Future<void> _submitEmailAuth() async {
+    final email = _emailCtrl.text.trim();
+    final pw = _passwordCtrl.text;
+    if (email.isEmpty || !email.contains('@')) {
+      _toast('请输入有效的邮箱地址');
+      return;
+    }
+    if (pw.length < 8) {
+      _toast('密码长度至少需要 8 位');
+      return;
+    }
+    if (_subTab != _AuthSubTab.login && _codeCtrl.text.trim().length != 6) {
+      _toast('请输入 6 位邮箱验证码');
+      return;
+    }
+
+    setState(() => _busy = true);
+    try {
+      CloudMeta meta;
+      if (_subTab == _AuthSubTab.login) {
+        meta = await widget.sync.loginWithEmail(
+          emailAddress: email,
+          password: pw,
+        );
+      } else if (_subTab == _AuthSubTab.register) {
+        meta = await widget.sync.registerWithEmail(
+          emailAddress: email,
+          code: _codeCtrl.text,
+          password: pw,
+          nicknameInput: _nicknameCtrl.text,
+        );
+      } else {
+        meta = await widget.sync.resetPasswordWithEmail(
+          emailAddress: email,
+          code: _codeCtrl.text,
+          newPassword: pw,
+        );
+      }
+      _passwordCtrl.clear();
+      _codeCtrl.clear();
+      await _handleAfterConnected(meta);
+    } on CloudSyncException catch (e) {
+      _toast(e.message);
+    } catch (_) {
+      _toast('无法连接同步服务器，请检查右上角服务器地址或网络');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _submitWebDav() async {
+    setState(() => _busy = true);
+    try {
+      final meta = await widget.sync.connectWebDav(
+        url: _webdavUrlCtrl.text,
+        username: _webdavUserCtrl.text,
+        password: _webdavPassCtrl.text,
+        encryptionPassword: _webdavEncCtrl.text,
+      );
+      _webdavPassCtrl.clear();
+      await _handleAfterConnected(meta);
+    } on CloudSyncException catch (e) {
+      _toast(e.message);
+    } catch (_) {
+      _toast('连接 WebDAV 失败，请核对地址与网络');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  String _fmtTime(DateTime? dt) {
+    if (dt == null) return '尚未同步';
+    final l = dt.toLocal();
+    return '${l.year}-${l.month.toString().padLeft(2, '0')}-${l.day.toString().padLeft(2, '0')} '
+        '${l.hour.toString().padLeft(2, '0')}:${l.minute.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: widget.sync,
+      builder: (context, _) {
+        final c = BeColors.of(context);
+        return Scaffold(
+          appBar: AppBar(
+            title: Text(widget.sync.isConnected ? '云同步与账号管理' : '登录 / 注册云同步'),
+            actions: [
+              if (!_useWebDav)
+                IconButton(
+                  tooltip: '同步服务器地址设置',
+                  onPressed: _editServerUrlDialog,
+                  icon: const Icon(Icons.dns_outlined),
+                ),
+            ],
+          ),
+          body: widget.sync.isConnected
+              ? _buildConnectedView(c)
+              : _buildAuthFormView(c),
+        );
+      },
+    );
+  }
+
+  Widget _buildAuthFormView(BeColors c) {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 36),
+      children: [
+        SegmentedButton<bool>(
+          segments: const [
+            ButtonSegment<bool>(
+              value: false,
+              icon: Icon(Icons.mark_email_read_outlined, size: 18),
+              label: Text('邮箱云账号'),
+            ),
+            ButtonSegment<bool>(
+              value: true,
+              icon: Icon(Icons.cloud_outlined, size: 18),
+              label: Text('WebDAV 网盘'),
+            ),
+          ],
+          selected: {_useWebDav},
+          onSelectionChanged: (s) => setState(() => _useWebDav = s.first),
+        ),
+        const SizedBox(height: 16),
+        if (!_useWebDav) _buildEmailAuthCard(c) else _buildWebDavCard(c),
+      ],
+    );
+  }
+
+  Widget _buildEmailAuthCard(BeColors c) {
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: c.card,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: c.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: _editServerUrlDialog,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: c.surface,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.cloud_done_outlined, size: 16, color: c.accent),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '同步服务：${widget.sync.serverUrl}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: c.muted),
+                    ),
+                  ),
+                  Text(
+                    '修改',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: c.accent,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              for (final item in const [
+                (_AuthSubTab.login, '登录账号'),
+                (_AuthSubTab.register, '邮箱注册'),
+                (_AuthSubTab.reset, '找回密码'),
+              ])
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 3),
+                    child: ChoiceChip(
+                      label: SizedBox(
+                        width: double.infinity,
+                        child: Text(item.$2, textAlign: TextAlign.center),
+                      ),
+                      selected: _subTab == item.$1,
+                      showCheckmark: false,
+                      onSelected: (_) => setState(() => _subTab = item.$1),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          TextField(
+            controller: _emailCtrl,
+            keyboardType: TextInputType.emailAddress,
+            autocorrect: false,
+            decoration: const InputDecoration(
+              labelText: '邮箱地址',
+              prefixIcon: Icon(Icons.alternate_email_rounded),
+            ),
+          ),
+          if (_subTab != _AuthSubTab.login) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _codeCtrl,
+                    keyboardType: TextInputType.number,
+                    maxLength: 6,
+                    decoration: const InputDecoration(
+                      labelText: '6 位邮箱验证码',
+                      counterText: '',
+                      prefixIcon: Icon(Icons.pin_outlined),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                FilledButton.tonal(
+                  onPressed: _busy || _cooldown > 0 ? null : _handleSendCode,
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 16,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                  child: Text(_cooldown > 0 ? '${_cooldown}s 后重发' : '获取验证码'),
+                ),
+              ],
+            ),
+          ],
+          if (_subTab == _AuthSubTab.register) ...[
+            const SizedBox(height: 12),
+            TextField(
+              controller: _nicknameCtrl,
+              decoration: const InputDecoration(
+                labelText: '昵称（选填，例如：小明）',
+                prefixIcon: Icon(Icons.badge_outlined),
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          TextField(
+            controller: _passwordCtrl,
+            obscureText: _obscurePassword,
+            decoration: InputDecoration(
+              labelText: _subTab == _AuthSubTab.reset
+                  ? '设置新密码（至少 8 位）'
+                  : '登录密码（至少 8 位）',
+              prefixIcon: const Icon(Icons.lock_outline_rounded),
+              suffixIcon: IconButton(
+                onPressed: () =>
+                    setState(() => _obscurePassword = !_obscurePassword),
+                icon: Icon(
+                  _obscurePassword
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
+          FilledButton(
+            onPressed: _busy ? null : _submitEmailAuth,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              child: Text(
+                _busy
+                    ? '正在处理...'
+                    : switch (_subTab) {
+                        _AuthSubTab.login => '登录并同步账本',
+                        _AuthSubTab.register => '验证并完成注册',
+                        _AuthSubTab.reset => '重置密码并登录',
+                      },
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '登录后换机、重装或升级应用只需重新登录即可一键找回全部账本与分类记忆规则；断网时仍可正常离线记账。',
+            style: TextStyle(fontSize: 12, color: c.muted, height: 1.45),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWebDavCard(BeColors c) {
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: c.card,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: c.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ActionChip(
+                label: const Text('SIT Cloud (cloud.sitmc.club)'),
+                onPressed: () => setState(
+                  () => _webdavUrlCtrl.text = 'https://cloud.sitmc.club/dav',
+                ),
+              ),
+              ActionChip(
+                label: const Text('坚果云'),
+                onPressed: () => setState(
+                  () => _webdavUrlCtrl.text =
+                      'https://dav.jianguoyun.com/dav/FreeMyFinance',
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _webdavUrlCtrl,
+            autocorrect: false,
+            decoration: const InputDecoration(
+              labelText: 'WebDAV 目录地址',
+              prefixIcon: Icon(Icons.link_rounded),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _webdavUserCtrl,
+            autocorrect: false,
+            decoration: const InputDecoration(
+              labelText: 'WebDAV 账号 / 用户名',
+              prefixIcon: Icon(Icons.person_outline_rounded),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _webdavPassCtrl,
+            obscureText: _obscurePassword,
+            decoration: InputDecoration(
+              labelText: 'WebDAV 应用密码',
+              prefixIcon: const Icon(Icons.key_outlined),
+              suffixIcon: IconButton(
+                onPressed: () =>
+                    setState(() => _obscurePassword = !_obscurePassword),
+                icon: Icon(
+                  _obscurePassword
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _webdavEncCtrl,
+            obscureText: true,
+            decoration: const InputDecoration(
+              labelText: '端到端加密密码（选填，推荐设置）',
+              prefixIcon: Icon(Icons.enhanced_encryption_outlined),
+            ),
+          ),
+          const SizedBox(height: 20),
+          FilledButton(
+            onPressed: _busy ? null : _submitWebDav,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              child: Text(_busy ? '正在连接验证...' : '连接 WebDAV 并同步'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _changeAvatar() async {
+    final iconIdx = ThemeScope.maybeOf(context)?.launcherIconIndex ?? 1;
+    final chosen = await showUserAvatarPickerSheet(
+      context,
+      currentAvatar: widget.sync.avatar,
+      launcherIconIndex: iconIdx,
+    );
+    if (chosen == null || !mounted) return;
+    try {
+      await widget.sync.updateAvatar(chosen);
+      _toast('个人头像已更新并同步至云端');
+    } on CloudSyncException catch (e) {
+      _toast(e.message);
+    } catch (e) {
+      _toast('更新头像失败：$e');
+    }
+  }
+
+  Widget _buildConnectedView(BeColors c) {
+    final snapshots = _meta?.snapshots ?? const [];
+    final iconIdx = ThemeScope.maybeOf(context)?.launcherIconIndex ?? 1;
+    final fallbackAsset =
+        LauncherIconSwitcher.optionFor(iconIdx).assetPath;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 36),
+      children: [
+        Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: c.card,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: c.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  UserAvatarView(
+                    avatarValue: widget.sync.avatar,
+                    fallbackAssetPath: fallbackAsset,
+                    size: 52,
+                    borderRadius: 16,
+                    showEditBadge: true,
+                    onTap: _changeAvatar,
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          widget.sync.displayIdentity,
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                            color: c.ink,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          widget.sync.mode == CloudSyncMode.account
+                              ? '${widget.sync.email} · ${widget.sync.serverUrl}'
+                              : widget.sync.webdavUrl,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: c.muted),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '更换头像',
+                    onPressed: _changeAvatar,
+                    icon: const Icon(Icons.face_retouching_natural_rounded, size: 20),
+                  ),
+                  IconButton(
+                    tooltip: '修改昵称',
+                    onPressed: () async {
+                      final ctrl = TextEditingController(
+                        text: widget.sync.nickname,
+                      );
+                      final next = await showDialog<String>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: const Text('修改昵称'),
+                          content: TextField(
+                            controller: ctrl,
+                            maxLength: 32,
+                            decoration: const InputDecoration(
+                              labelText: '新昵称',
+                            ),
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(ctx),
+                              child: const Text('取消'),
+                            ),
+                            FilledButton(
+                              onPressed: () => Navigator.pop(ctx, ctrl.text),
+                              child: const Text('保存'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (next != null && next.trim().isNotEmpty) {
+                        try {
+                          await widget.sync.updateNickname(next);
+                          _toast('昵称已更新');
+                        } on CloudSyncException catch (e) {
+                          _toast(e.message);
+                        }
+                      }
+                    },
+                    icon: const Icon(Icons.edit_outlined, size: 20),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: c.surface,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      widget.sync.lastError != null
+                          ? Icons.error_outline_rounded
+                          : Icons.cloud_done_rounded,
+                      size: 18,
+                      color: widget.sync.lastError != null
+                          ? c.danger
+                          : c.success,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        widget.sync.syncing
+                            ? '正在与云端同步...'
+                            : (widget.sync.lastError ??
+                                  '上次同步：${_fmtTime(widget.sync.lastSyncedAt)}'
+                                      '${widget.sync.lastRevision > 0 ? ' · 版本 #${widget.sync.lastRevision}' : ''}'),
+                        style: TextStyle(fontSize: 12.5, color: c.ink),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: widget.sync.syncing
+                          ? null
+                          : () async {
+                              try {
+                                await widget.sync.pushLedger(widget.ledger);
+                                _toast('已上传最新账本到云端');
+                                await _refreshMeta();
+                              } catch (e) {
+                                _toast('$e');
+                              }
+                            },
+                      icon: const Icon(Icons.cloud_upload_outlined, size: 18),
+                      label: const Text('立即上传'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: widget.sync.syncing
+                          ? null
+                          : () async {
+                              final ok = await showDialog<bool>(
+                                context: context,
+                                builder: (ctx) => AlertDialog(
+                                  title: const Text('从云端拉取覆盖本地？'),
+                                  content: const Text('将用云端最新账本替换当前设备上的账本数据。'),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () =>
+                                          Navigator.pop(ctx, false),
+                                      child: const Text('取消'),
+                                    ),
+                                    FilledButton(
+                                      onPressed: () => Navigator.pop(ctx, true),
+                                      child: const Text('确认恢复'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              if (ok == true) {
+                                try {
+                                  await widget.sync.pullAndRestore(
+                                    widget.ledger,
+                                  );
+                                  _toast('已恢复云端最新账本');
+                                  await _refreshMeta();
+                                } catch (e) {
+                                  _toast('$e');
+                                }
+                              }
+                            },
+                      icon: const Icon(Icons.cloud_download_outlined, size: 18),
+                      label: const Text('云端恢复'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  '记账与设置变更自动云同步',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                ),
+                subtitle: const Text('账本、头像或外观偏好变更 3 秒后静默备份'),
+                value: widget.sync.autoSync,
+                onChanged: widget.sync.setAutoSync,
+              ),
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.all(11),
+                decoration: BoxDecoration(
+                  color: c.accentSoft.withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.shield_outlined, size: 16, color: c.accent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '同步范围：账本、账户图标、个人头像、记账天数、累计笔数及主题/提醒等应用设置均加密同步；完整卡号、CVV 安全码与 API Key 仅留存本机，绝不上传。',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          height: 1.45,
+                          color: c.muted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (widget.sync.mode == CloudSyncMode.account) ...[
+          const SizedBox(height: 22),
+          Row(
+            children: [
+              Text(
+                '云端历史快照（最近 10 版）',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                  color: c.ink,
+                ),
+              ),
+              const Spacer(),
+              IconButton(
+                tooltip: '刷新快照列表',
+                onPressed: _loadingMeta ? null : _refreshMeta,
+                icon: const Icon(Icons.refresh_rounded, size: 20),
+              ),
+            ],
+          ),
+          if (_loadingMeta)
+            const Padding(
+              padding: EdgeInsets.all(20),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (snapshots.isEmpty)
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: c.card,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: c.border),
+              ),
+              child: Text(
+                '云端暂无历史快照，点击上方“立即上传”创建第一份备份。',
+                style: TextStyle(color: c.muted, fontSize: 13),
+              ),
+            )
+          else
+            ...snapshots.map(
+              (s) => Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                decoration: BoxDecoration(
+                  color: c.card,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: c.border),
+                ),
+                child: ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: c.accentSoft,
+                    child: Text(
+                      '#${s.revision}',
+                      style: TextStyle(
+                        color: c.accent,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                  title: Text(
+                    '${s.accountCount} 个账户 · ${s.entryCount} 笔账单'
+                    '${s.bookkeepingDays > 0 ? ' · 记账 ${s.bookkeepingDays} 天' : ''}',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 14,
+                    ),
+                  ),
+                  subtitle: Text(
+                    '${_fmtTime(s.updatedAt)}'
+                    '${s.deviceName.isEmpty ? '' : ' · ${s.deviceName}'}',
+                    style: TextStyle(fontSize: 12, color: c.muted),
+                  ),
+                  trailing: TextButton(
+                    onPressed: () async {
+                      final ok = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: Text('回滚到版本 #${s.revision}？'),
+                          content: Text(
+                            '将把本机账本恢复至 ${_fmtTime(s.updatedAt)} 的历史快照。',
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(ctx, false),
+                              child: const Text('取消'),
+                            ),
+                            FilledButton(
+                              onPressed: () => Navigator.pop(ctx, true),
+                              child: const Text('恢复此版'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (ok == true) {
+                        try {
+                          await widget.sync.pullAndRestore(
+                            widget.ledger,
+                            revision: s.revision,
+                          );
+                          _toast('已回滚至历史版本 #${s.revision}');
+                        } catch (e) {
+                          _toast('$e');
+                        }
+                      }
+                    },
+                    child: const Text('回滚'),
+                  ),
+                ),
+              ),
+            ),
+        ],
+        const SizedBox(height: 20),
+        OutlinedButton.icon(
+          onPressed: () async {
+            await widget.sync.logout();
+            _toast('已退出云同步账号（本地账本数据完整保留）');
+          },
+          style: OutlinedButton.styleFrom(
+            foregroundColor: c.danger,
+            side: BorderSide(color: c.danger.withValues(alpha: 0.5)),
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
+          ),
+          icon: const Icon(Icons.logout_rounded, size: 18),
+          label: const Text('退出当前云账号'),
+        ),
+      ],
+    );
+  }
+}

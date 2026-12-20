@@ -50,3 +50,12 @@ app.*.map.json
 /android/build/
 
 .flutter_tool_state
+
+# Sync server runtime secrets & database
+server/.env
+server/frpc.toml
+server/frpc.ini
+server/frp/
+server/data/
+server/__pycache__/
+server/.venv/

@@ -36,6 +36,28 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        androidResources {
+            localeFilters += listOf("zh", "en")
+        }
+    }
+
+    val isReleaseTask = gradle.startParameter.taskNames.any {
+        it.contains("Release", ignoreCase = true)
+    }
+
+    packaging {
+        jniLibs {
+            // Deflate-compress native .so libraries inside the APK (cuts ~18 MB from download size).
+            useLegacyPackaging = true
+            if (isReleaseTask) {
+                excludes += listOf(
+                    "**/x86/**",
+                    "**/x86_64/**",
+                    "**/armeabi/**",
+                    "**/armeabi-v7a/**",
+                )
+            }
+        }
     }
 
     signingConfigs {
@@ -52,6 +74,12 @@ android {
         release {
             // Without key.properties the release is unsigned; never use the debug key.
             signingConfig = signingConfigs.findByName("release")
+            // Ship 64-bit ARM for real modern Android devices (keeps debug unrestricted for x86_64 emulators).
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

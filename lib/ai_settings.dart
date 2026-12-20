@@ -1,9 +1,15 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
+import 'ai_prompts.dart';
 import 'ai_usage.dart';
 import 'be_ui.dart';
 import 'ledger.dart';
+import 'screenshot_capture.dart';
 
 class AiKeyStore {
   static const keyName = 'deepseek_api_key';
@@ -17,7 +23,13 @@ class AiKeyStore {
 class AiSettingsPage extends StatefulWidget {
   final Ledger ledger;
   final AiKeyStore? keyStore;
-  const AiSettingsPage({super.key, required this.ledger, this.keyStore});
+  final http.Client? httpClient;
+  const AiSettingsPage({
+    super.key,
+    required this.ledger,
+    this.keyStore,
+    this.httpClient,
+  });
   @override
   State<AiSettingsPage> createState() => _AiSettingsPageState();
 }
@@ -26,33 +38,121 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   late final keyStore = widget.keyStore ?? const AiKeyStore();
   final keyController = TextEditingController();
   late final TextEditingController promptController;
-  bool configured = false, busy = true, visible = false;
+  bool configured = false, busy = true, visible = false, testingKey = false;
   AiUsageStats usage = const AiUsageStats();
+  ScreenshotEngine screenshotEngine = ScreenshotEngine.localOcr;
 
   @override
   void initState() {
     super.initState();
-    promptController = TextEditingController(text: widget.ledger.aiPrompt);
+    promptController = TextEditingController(text: widget.ledger.aiPrompt)
+      ..addListener(() {
+        if (mounted) setState(() {});
+      });
     load();
   }
 
   Future<void> load() async {
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final engine = preferredScreenshotEngine(
+        prefs.getString(screenshotEnginePreferenceKey),
+      );
       final key = await keyStore.read();
       final stats = await const AiUsageStore().load();
       if (mounted) {
         setState(() {
           configured = key != null && key.isNotEmpty;
           usage = stats;
+          screenshotEngine = engine;
           busy = false;
         });
       }
     } catch (_) {
       if (mounted) {
         setState(() => busy = false);
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('无法读取已保存的 API Key')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('无法读取已保存的 API Key')));
       }
+    }
+  }
+
+  Future<void> _setScreenshotEngine(ScreenshotEngine next) async {
+    setState(() => screenshotEngine = next);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      screenshotEnginePreferenceKey,
+      next == ScreenshotEngine.ai ? 'ai' : 'local_ocr',
+    );
+  }
+
+  Future<void> testConnection() async {
+    setState(() => testingKey = true);
+    final client = widget.httpClient ?? http.Client();
+    try {
+      final candidate = keyController.text.trim().isNotEmpty
+          ? keyController.text.trim()
+          : await keyStore.read();
+      if (candidate == null || candidate.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('请先输入或保存 API Key')));
+        }
+        return;
+      }
+      final sw = Stopwatch()..start();
+      final resp = await client
+          .post(
+            Uri.https('api.deepseek.com', '/chat/completions'),
+            headers: {
+              'Authorization': 'Bearer $candidate',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              'model': 'deepseek-flash',
+              'messages': const [
+                {'role': 'user', 'content': 'ping'},
+              ],
+              'max_tokens': 4,
+            }),
+          )
+          .timeout(const Duration(seconds: 12));
+      sw.stop();
+      if (!mounted) return;
+      if (resp.statusCode == 200) {
+        final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
+        if (decoded is Map<String, dynamic>) {
+          await const AiUsageStore().recordFromResponseBody(decoded);
+        }
+        final nextStats = await const AiUsageStore().load();
+        if (mounted) {
+          setState(() => usage = nextStats);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('连接成功！deepseek-flash 响应耗时 ${sw.elapsedMilliseconds} ms'),
+            ),
+          );
+        }
+      } else if (resp.statusCode == 401 || resp.statusCode == 403) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('API Key 无效或未授权，请核对')));
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('接口返回异常（HTTP ${resp.statusCode}）')),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('网络请求超时或失败，请检查网络连接')));
+      }
+    } finally {
+      if (widget.httpClient == null) client.close();
+      if (mounted) setState(() => testingKey = false);
     }
   }
 
@@ -82,8 +182,9 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   Future<void> save() async {
     final prompt = promptController.text.trim();
     if (prompt.isEmpty || prompt.length > 2000) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('提示词长度须为 1 至 2000 字')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('提示词长度须为 1 至 2000 字')));
       return;
     }
     setState(() => busy = true);
@@ -95,17 +196,18 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
       if (!mounted) return;
       keyController.clear();
       setState(() => busy = false);
-      // A successful write is verified by reading the secure store again.
       await load();
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('AI 分析设置已保存')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('AI 分析设置已保存')));
       }
     } catch (_) {
       if (mounted) {
         setState(() => busy = false);
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('保存失败，请重试')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('保存失败，请重试')));
       }
     }
   }
@@ -124,212 +226,434 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     } catch (_) {
       if (mounted) {
         setState(() => busy = false);
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('删除 API Key 失败')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('删除 API Key 失败')));
       }
     }
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('AI 分析设置')),
-    body: SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'DeepSeek API Key',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  configured ? '已在此设备安全保存' : '尚未设置',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: keyController,
-                  obscureText: !visible,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  decoration: InputDecoration(
-                    labelText: configured ? '新 Key（留空则保持现有）' : '输入 API Key',
-                    suffixIcon: IconButton(
-                      tooltip: visible ? '隐藏 Key' : '显示 Key',
-                      onPressed: () => setState(() => visible = !visible),
-                      icon: Icon(
-                        visible
-                            ? Icons.visibility_off_outlined
-                            : Icons.visibility_outlined,
+  Widget build(BuildContext context) {
+    final c = BeColors.of(context);
+    final activePreset = matchBuiltInAiPrompt(promptController.text);
+    return Scaffold(
+      appBar: AppBar(title: const Text('AI 助手与提示词设置')),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _bentoCard(
+              c,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: c.accentSoft,
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                        child: Icon(
+                          Icons.key_rounded,
+                          color: c.accent,
+                          size: 19,
+                        ),
                       ),
-                    ),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: Text(
+                          'DeepSeek API Key',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: configured ? c.successSoft : c.surface,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(
+                          configured ? '已在此设备安全保存' : '尚未设置',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: configured ? c.success : c.muted,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-                if (configured)
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton(
-                      onPressed: busy ? null : removeKey,
-                      child: const Text('删除已保存的 Key'),
-                    ),
-                  ),
-                const Text('API Key 只保存在当前设备的安全存储中，不写入账本或备份。调用接口可能产生费用。'),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 14),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Expanded(
-                      child: Text(
-                        'Token 用量与估算费用',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: keyController,
+                    obscureText: !visible,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: InputDecoration(
+                      labelText: configured ? '新 Key（留空则保持现有）' : '输入 API Key',
+                      suffixIcon: IconButton(
+                        tooltip: visible ? '隐藏 Key' : '显示 Key',
+                        onPressed: () => setState(() => visible = !visible),
+                        icon: Icon(
+                          visible
+                              ? Icons.visibility_off_outlined
+                              : Icons.visibility_outlined,
                         ),
                       ),
                     ),
-                    if (usage.requests > 0)
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: busy || testingKey ? null : testConnection,
+                        icon: testingKey
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.bolt_rounded, size: 17),
+                        label: Text(testingKey ? '测试中...' : '测试连通性'),
+                      ),
+                      const Spacer(),
+                      if (configured)
+                        TextButton(
+                          onPressed: busy ? null : removeKey,
+                          style: TextButton.styleFrom(
+                            foregroundColor: c.danger,
+                          ),
+                          child: const Text('删除已保存的 Key'),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'API Key 仅保存在本机硬件安全存储中，不写入账本备份或云同步数据。',
+                    style: TextStyle(color: c.muted, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            _bentoCard(
+              c,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.document_scanner_outlined, color: c.accent, size: 20),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          '截图一键记账引擎',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  SegmentedButton<ScreenshotEngine>(
+                    segments: const [
+                      ButtonSegment<ScreenshotEngine>(
+                        value: ScreenshotEngine.localOcr,
+                        icon: Icon(Icons.offline_bolt_outlined, size: 17),
+                        label: Text('本地离线 OCR'),
+                      ),
+                      ButtonSegment<ScreenshotEngine>(
+                        value: ScreenshotEngine.ai,
+                        icon: Icon(Icons.auto_awesome_outlined, size: 17),
+                        label: Text('DeepSeek 视觉 AI'),
+                      ),
+                    ],
+                    selected: {screenshotEngine},
+                    onSelectionChanged: (s) => _setScreenshotEngine(s.first),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    screenshotEngine == ScreenshotEngine.localOcr
+                        ? '默认使用本机离线中文 OCR 识别账单截图，免流量、不消耗 API Token。'
+                        : '使用 deepseek-flash 多模态能力解析复杂账单截图，消耗计入下方统计。',
+                    style: TextStyle(color: c.muted, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            _bentoCard(
+              c,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.auto_awesome_rounded, color: c.accent, size: 20),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          '内置分析风格模板（点击一键套用）',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '预设 ${builtInAiPrompts.length} 套针对不同人群与场景的分析视角，套用后可在下方自由微调，记得点击底部「保存设置」。',
+                    style: TextStyle(color: c.muted, fontSize: 12),
+                  ),
+                  const SizedBox(height: 12),
+                  GridView.builder(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    itemCount: builtInAiPrompts.length,
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 2,
+                          mainAxisSpacing: 10,
+                          crossAxisSpacing: 10,
+                          childAspectRatio: 1.72,
+                        ),
+                    itemBuilder: (context, i) {
+                      final p = builtInAiPrompts[i];
+                      final selected = activePreset?.id == p.id;
+                      return Material(
+                        color: selected ? c.accentSoft : c.surface,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          side: BorderSide(
+                            color: selected ? c.accent : c.border,
+                            width: selected ? 1.6 : 1.0,
+                          ),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          key: ValueKey('ai-preset-${p.id}'),
+                          onTap: () => setState(
+                            () => promptController.text = p.prompt,
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(
+                                      p.icon,
+                                      size: 16,
+                                      color: selected ? c.accent : c.ink,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        p.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 13,
+                                          color: selected ? c.accent : c.ink,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  p.subtitle,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: c.muted,
+                                    height: 1.25,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      const Text(
+                        '默认分析提示词',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const Spacer(),
                       TextButton(
-                        onPressed: resetUsage,
-                        child: const Text('清零统计'),
+                        onPressed: () => setState(
+                          () => promptController.text = defaultAiAnalysisPrompt,
+                        ),
+                        child: const Text('恢复预设提示词'),
                       ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  '模型：deepseek-flash（含账单分析与 AI 截图识别）',
-                  style: TextStyle(
-                    color: BeColors.of(context).muted,
-                    fontSize: 12,
+                    ],
                   ),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '累计 Token',
-                            style: TextStyle(
-                              color: BeColors.of(context).muted,
-                              fontSize: 12,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            _formatTokens(usage.totalTokens),
-                            style: TextStyle(
-                              color: BeColors.of(context).ink,
-                              fontSize: 22,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '估算金额',
-                            style: TextStyle(
-                              color: BeColors.of(context).muted,
-                              fontSize: 12,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '¥ ${usage.estimatedYuan.toStringAsFixed(4)}',
-                            style: TextStyle(
-                              color: BeColors.of(context).accent,
-                              fontSize: 22,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  '累计调用 ${usage.requests} 次 · 缓存命中 ${_formatTokens(usage.cacheHitTokens)} · 缓存未命中 ${_formatTokens(usage.cacheMissTokens)} · 输出 ${_formatTokens(usage.outputTokens)}',
-                  style: TextStyle(
-                    color: BeColors.of(context).muted,
-                    fontSize: 12,
+                  TextField(
+                    controller: promptController,
+                    maxLines: 7,
+                    minLines: 4,
+                    maxLength: 2000,
+                    decoration: const InputDecoration(hintText: '希望 AI 如何分析账单？'),
                   ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  '计价标准（元/百万 tokens）：空闲(00:30-08:30) 命中 0.02 / 未命中 1 / 输出 4；高峰 命中 0.04 / 未命中 2 / 输出 8。估算仅供参考，实际以 DeepSeek 控制台账单为准。',
-                  style: TextStyle(
-                    color: BeColors.of(context).muted,
-                    fontSize: 11,
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ),
-        const SizedBox(height: 14),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  '默认分析提示词',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: promptController,
-                  maxLines: 8,
-                  minLines: 5,
-                  maxLength: 2000,
-                  decoration: const InputDecoration(hintText: '希望 AI 如何分析账单？'),
-                ),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton(
-                    onPressed: () =>
-                        promptController.text = defaultAiAnalysisPrompt,
-                    child: const Text('恢复预设提示词'),
+            const SizedBox(height: 14),
+            _bentoCard(
+              c,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.speed_rounded, color: c.accent, size: 20),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Token 用量与估算费用',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      if (usage.requests > 0)
+                        TextButton(
+                          onPressed: resetUsage,
+                          child: const Text('清零统计'),
+                        ),
+                    ],
                   ),
-                ),
-              ],
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: c.surface,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '累计 Token',
+                                style: TextStyle(color: c.muted, fontSize: 11),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                _formatTokens(usage.totalTokens),
+                                style: TextStyle(
+                                  color: c.ink,
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: c.accentSoft,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '估算金额',
+                                style: TextStyle(color: c.accent, fontSize: 11),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                '¥ ${usage.estimatedYuan.toStringAsFixed(4)}',
+                                style: TextStyle(
+                                  color: c.accent,
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    '累计调用 ${usage.requests} 次 · 命中 ${_formatTokens(usage.cacheHitTokens)} · 未命中 ${_formatTokens(usage.cacheMissTokens)} · 输出 ${_formatTokens(usage.outputTokens)}',
+                    style: TextStyle(color: c.muted, fontSize: 12),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'deepseek-flash 计价（元/百万 tokens）：空闲(00:30-08:30) 0.02 / 1 / 4；高峰 0.04 / 2 / 8。',
+                    style: TextStyle(color: c.muted, fontSize: 11),
+                  ),
+                ],
+              ),
             ),
-          ),
+            const SizedBox(height: 20),
+            FilledButton(
+              onPressed: busy ? null : save,
+              child: const Padding(
+                padding: EdgeInsets.all(15),
+                child: Text('保存设置'),
+              ),
+            ),
+          ],
         ),
-        const SizedBox(height: 20),
-        FilledButton(
-          onPressed: busy ? null : save,
-          child: const Padding(
-            padding: EdgeInsets.all(14),
-            child: Text('保存设置'),
-          ),
+      ),
+    );
+  }
+
+  Widget _bentoCard(BeColors c, {required Widget child}) => Container(
+    padding: const EdgeInsets.all(18),
+    decoration: BoxDecoration(
+      color: c.card,
+      borderRadius: BorderRadius.circular(24),
+      border: Border.all(color: c.border),
+      boxShadow: [
+        BoxShadow(
+          color: c.shadow,
+          blurRadius: 18,
+          offset: const Offset(0, 6),
         ),
       ],
     ),
-    ),
+    child: child,
   );
 }

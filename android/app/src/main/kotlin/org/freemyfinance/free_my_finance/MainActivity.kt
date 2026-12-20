@@ -386,6 +386,38 @@ class MainActivity : FlutterFragmentActivity() {
                             val encoded = Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
                             runOnUiThread { result.success(encoded) }
                         }
+                        "getLauncherIcon" -> {
+                            val active = (1..4).firstOrNull { idx ->
+                                val comp = ComponentName(packageName, "$packageName.LauncherIcon$idx")
+                                val state = packageManager.getComponentEnabledSetting(comp)
+                                if (idx == 1) {
+                                    state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
+                                        state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                                } else {
+                                    state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                                }
+                            } ?: 1
+                            runOnUiThread { result.success(active) }
+                        }
+                        "setLauncherIcon" -> {
+                            val target = call.argument<Number>("index")?.toInt()
+                                ?: throw IllegalArgumentException("Missing icon index")
+                            if (target !in 1..4) throw IllegalArgumentException("Invalid icon index")
+                            for (idx in 1..4) {
+                                val comp = ComponentName(packageName, "$packageName.LauncherIcon$idx")
+                                val newState = if (idx == target) {
+                                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                                } else {
+                                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                                }
+                                packageManager.setComponentEnabledSetting(
+                                    comp,
+                                    newState,
+                                    PackageManager.DONT_KILL_APP
+                                )
+                            }
+                            runOnUiThread { result.success(target) }
+                        }
                         else -> runOnUiThread { result.notImplemented() }
                     }
                 } catch (error: Exception) {

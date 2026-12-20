@@ -10,7 +10,6 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'be_ui.dart';
-import 'be_tools_menu.dart';
 import 'ledger.dart';
 import 'wallet.dart';
 import 'account_editor.dart';
@@ -32,8 +31,13 @@ import 'update_download.dart';
 import 'update_settings_page.dart';
 import 'auto_capture.dart';
 import 'auto_capture_page.dart';
+import 'category_visuals.dart';
 import 'christmas_easter_egg.dart';
+import 'cloud_auth_page.dart';
+import 'cloud_sync.dart';
 import 'demo_mode.dart';
+import 'launcher_icon_switcher.dart';
+import 'my_page.dart';
 import 'theme_controller.dart';
 
 const navy = beInk, teal = beBlue, canvas = beBackground, ink = beInk;
@@ -164,8 +168,8 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
             GlobalWidgetsLocalizations.delegate,
             GlobalCupertinoLocalizations.delegate,
           ],
-          theme: beTheme(),
-          darkTheme: beDarkTheme(),
+          theme: beTheme(themeController.skin),
+          darkTheme: beDarkTheme(themeController.skin),
           themeMode: themeController.mode,
           builder: (context, child) => AnimatedBuilder(
             animation: lock,
@@ -273,7 +277,8 @@ class _LoadLedgerState extends State<LoadLedger> {
 
 class Home extends StatefulWidget {
   final Ledger ledger;
-  const Home({super.key, required this.ledger});
+  final CloudSyncController? cloudSync;
+  const Home({super.key, required this.ledger, this.cloudSync});
   @override
   State<Home> createState() => _HomeState();
 }
@@ -298,6 +303,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final searchController = TextEditingController();
   final billController = ScrollController();
   final _autoCaptureBridge = AutoCaptureBridge();
+  late final CloudSyncController _cloudSync =
+      widget.cloudSync ?? CloudSyncController();
   Ledger get ledger => _demoLedger ?? widget.ledger;
   @override
   void initState() {
@@ -305,6 +312,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     ledger.addListener(_update);
     WidgetsBinding.instance.addObserver(this);
     _loadBalanceVisibility();
+    _cloudSync.onSettingsRestored = _loadBalanceVisibility;
+    _cloudSync.attachLedger(widget.ledger);
+    _cloudSync.initialize();
     _autoCaptureBridge.setChannelHandlers(
       onAction: _handleAutoCaptureAction,
       onSharedImage: _handleSharedImage,
@@ -317,6 +327,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _consumeSharedImage();
       maybeAutoTriggerChristmas2026(context);
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final themeCtrl = ThemeScope.maybeOf(context);
+    if (themeCtrl != null) {
+      _cloudSync.attachThemeController(themeCtrl);
+    }
   }
 
   Future<void> _consumeSharedImage() async {
@@ -670,8 +689,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final next = !_showAccountBalances;
     setState(() => _showAccountBalances = next);
     SharedPreferences.getInstance()
-        .then((prefs) => prefs.setBool('show_account_balances', next))
-        .catchError((_) => false);
+        .then((prefs) async {
+          await prefs.setBool('show_account_balances', next);
+          _cloudSync.scheduleAutoPush();
+        })
+        .catchError((_) {});
   }
 
   Future<void> _checkForUpdates() async {
@@ -681,7 +703,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       final source = preferredUpdateSource(
         prefs.getString(updateSourcePreferenceKey),
       );
-      final update = await checker.check(appVersion, source: source);
+      final update = await checker.check(
+        appVersion,
+        source: source,
+        serverUrl: _cloudSync.serverUrl,
+      );
       if (!mounted || update == null) return;
       await showDialog<void>(
         context: context,
@@ -726,6 +752,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _autoCaptureBridge.setChannelHandlers();
     _demoLedger?.removeListener(_update);
     widget.ledger.removeListener(_update);
+    if (widget.cloudSync == null) {
+      _cloudSync.dispose();
+    }
     WidgetsBinding.instance.removeObserver(this);
     searchController.dispose();
     billController.dispose();
@@ -733,18 +762,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   void _openCalendarDay(DateTime date) {
+    final target = DateTime(date.year, date.month, date.day);
+    final same =
+        dayFilter != null &&
+        dayFilter!.year == target.year &&
+        dayFilter!.month == target.month &&
+        dayFilter!.day == target.day;
     searchController.clear();
     setState(() {
-      dayFilter = DateTime(date.year, date.month, date.day);
+      dayFilter = same ? null : target;
       monthFilter = null;
       accountFilter = '';
       categoryFilter = '';
       search = '';
-      tab = 1;
-      visitedTabs.add(1);
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && billController.hasClients) billController.jumpTo(0);
+      tab = 0;
     });
   }
 
@@ -1019,10 +1050,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ),
       );
     } else if (value == 'theme') {
+      final ctrl = ThemeScope.maybeOf(context) ?? ThemeController();
       Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) =>
-              ThemeSettingsPage(controller: ThemeScope.of(context)),
+          builder: (_) => ThemeSettingsPage(controller: ctrl),
         ),
       );
     } else if (value == 'lock') {
@@ -1150,6 +1181,25 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final total = ledger.accounts
         .where((a) => a.currency == displayCurrency && a.includeInNetWorth)
         .fold<int>(0, (s, a) => s + ledger.balance(a.id));
+    final activeIconAsset = LauncherIconSwitcher.optionFor(
+      ThemeScope.maybeOf(context)?.launcherIconIndex ?? 1,
+    ).assetPath;
+    String? budgetHint;
+    var budgetOverrun = false;
+    if (ledger.monthlyBudgetCents > 0) {
+      final spent = ledger.expenseFor(now);
+      final remain = ledger.monthlyBudgetCents - spent;
+      final daysInMonth = DateTime(now.year, now.month + 1, 0).day;
+      final daysLeft = (daysInMonth - now.day + 1).clamp(1, 31);
+      if (remain >= 0) {
+        final perDay = remain ~/ daysLeft;
+        budgetHint =
+            '本月剩余预算 ¥${money(remain)} · 接下来日均可花 ¥${money(perDay)} / 天';
+      } else {
+        budgetOverrun = true;
+        budgetHint = '本月支出已超预算 ¥${money(-remain)}';
+      }
+    }
     return Scaffold(
       appBar: AppBar(
         backgroundColor: BeColors.of(context).background,
@@ -1159,11 +1209,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               width: 32,
               height: 32,
               decoration: BoxDecoration(
-                color: beBlue,
+                color: beMikuTeal,
                 borderRadius: BorderRadius.circular(11),
               ),
               clipBehavior: Clip.antiAlias,
-              child: Image.asset('assets/app_icon.png', fit: BoxFit.cover),
+              child: Image.asset(activeIconAsset, fit: BoxFit.cover),
             ),
             const SizedBox(width: 10),
             Expanded(
@@ -1214,23 +1264,62 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 ),
               ),
             ),
-          BePressFeedback(
-            child: IconButton(
-              tooltip: '工具与设置',
-              icon: const Icon(Icons.more_horiz_rounded),
-              onPressed: () async {
-                final value = await showBeToolsMenu(
-                  context,
-                  isDemoMode: _isDemoMode,
-                );
-                if (value != null && mounted) _handleToolAction(value);
-              },
-            ),
+          AnimatedBuilder(
+            animation: _cloudSync,
+            builder: (context, _) {
+              if (!_cloudSync.isConnected) return const SizedBox.shrink();
+              return IconButton(
+                tooltip: '云同步状态',
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) =>
+                        CloudAuthPage(sync: _cloudSync, ledger: ledger),
+                  ),
+                ),
+                icon: _cloudSync.syncing
+                    ? const SizedBox(
+                        width: 17,
+                        height: 17,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Icon(
+                        _cloudSync.lastError != null
+                            ? Icons.cloud_off_rounded
+                            : Icons.cloud_done_outlined,
+                        color: _cloudSync.lastError != null
+                            ? BeColors.of(context).danger
+                            : BeColors.of(context).accent,
+                        size: 21,
+                      ),
+              );
+            },
           ),
           IconButton(
             onPressed: addTransfer,
             tooltip: '账户转账',
-            icon: const Icon(Icons.swap_horiz),
+            icon: const Icon(Icons.swap_horiz_rounded),
+          ),
+          BePressFeedback(
+            child: IconButton(
+              tooltip: '我的',
+              icon: const Icon(Icons.more_horiz_rounded),
+              onPressed: () async {
+                final action = await Navigator.of(context).push<String>(
+                  MaterialPageRoute<String>(
+                    builder: (_) => MyPageScreen(
+                      ledger: ledger,
+                      sync: _cloudSync,
+                      isDemoMode: _isDemoMode,
+                      onAction: _handleToolAction,
+                    ),
+                  ),
+                );
+                _cloudSync.scheduleAutoPush();
+                if (action != null && mounted) {
+                  _handleToolAction(action);
+                }
+              },
+            ),
           ),
         ],
       ),
@@ -1238,208 +1327,233 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         child: IndexedStack(
           index: tab,
           children: [
-            ListView(
+            ListView.builder(
+              controller: billController,
               padding: const EdgeInsets.fromLTRB(20, 10, 20, 100),
-              children: [
-                BeBalanceCard(
-                  currency: displayCurrency,
-                  balance: '${currencySymbol(displayCurrency)} ${money(total)}',
-                  income:
-                      '${currencySymbol(displayCurrency)} ${money(ledger.incomeFor(now, currency: displayCurrency))}',
-                  expense:
-                      '${currencySymbol(displayCurrency)} ${money(ledger.expenseFor(now, currency: displayCurrency))}',
-                  currencies: Account.supportedCurrencies,
-                  onCurrencyChanged: (value) =>
-                      setState(() => displayCurrency = value),
-                  showBalance: _showAccountBalances,
-                  onToggleBalance: _toggleBalanceVisibility,
-                  estimate:
-                      !ledger.accounts.any(
-                        (a) => a.currency != 'CNY' && a.includeInNetWorth,
-                      )
-                      ? '总余额 ¥ ${money(ledger.estimatedCnyCents() ?? 0)}'
-                      : (ledger.estimatedCnyCents() == null
-                            ? '未设置全部汇率，无法折合人民币'
-                            : '总余额（参考折合）¥ ${money(ledger.estimatedCnyCents()!)} · ${ledger.rateSource == 'apihz' ? '接口盒子' : '手动汇率'}，非实时'),
-                ),
-                const SizedBox(height: 16),
-                MonthlyOverview(
-                  ledger: ledger,
-                  currency: displayCurrency,
-                  today: now,
-                  onDaySelected: _openCalendarDay,
-                ),
-                const SizedBox(height: 28),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      '最近账单',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w800,
-                        color: BeColors.of(context).ink,
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: () => setState(() {
-                        tab = 1;
-                        visitedTabs.add(1);
-                      }),
-                      child: const Text('查看全部'),
-                    ),
-                  ],
-                ),
-                if (entries.isEmpty)
-                  const EmptyState(
-                    icon: Icons.receipt_long_outlined,
-                    title: '还没有账单',
-                    subtitle: '记下第一笔收入或支出，开始管理财务。',
-                  )
-                else
-                  ...entries
-                      .take(5)
-                      .map(
-                        (e) => EntryTile(
-                          key: ValueKey('overview-${e.id}'),
-                          entry: e,
-                          ledger: ledger,
-                          onConfirmDelete: () => _confirmDelete(e),
-                          onDelete: () => ledger.deleteEntry(e.id),
-                          onEdit: () => e.pending ? _markPaid(e) : addEntry(e),
-                        ),
-                      ),
-              ],
-            ),
-            if (visitedTabs.contains(1))
-              ListView.builder(
-                controller: billController,
-                padding: const EdgeInsets.fromLTRB(20, 20, 20, 100),
-                itemCount:
-                    1 + (filteredEntries.isEmpty ? 1 : filteredEntries.length),
-                itemBuilder: (context, index) {
-                  if (index > 0) {
-                    if (filteredEntries.isEmpty) {
-                      if (_pendingCaptures.isNotEmpty) {
-                        return const SizedBox.shrink();
-                      }
+              itemCount:
+                  1 + (filteredEntries.isEmpty ? 1 : filteredEntries.length),
+              itemBuilder: (context, index) {
+                if (index > 0) {
+                  if (filteredEntries.isEmpty) {
+                    if (_pendingCaptures.isNotEmpty) {
+                      return const SizedBox.shrink();
+                    }
+                    if (entries.isEmpty) {
                       return const EmptyState(
                         icon: Icons.receipt_long_outlined,
-                        title: '没有匹配的账单',
-                        subtitle: '试试调整筛选条件，或添加新账单。',
+                        title: '还没有账单',
+                        subtitle: '记下第一笔收入或支出，开始管理财务。',
                       );
                     }
-                    final entry = filteredEntries[index - 1];
-                    return EntryTile(
-                      key: ValueKey('bill-${entry.id}'),
-                      entry: entry,
-                      ledger: ledger,
-                      onConfirmDelete: () => _confirmDelete(entry),
-                      onDelete: () => ledger.deleteEntry(entry.id),
-                      onEdit: () =>
-                          entry.pending ? _markPaid(entry) : addEntry(entry),
+                    return const EmptyState(
+                      icon: Icons.receipt_long_outlined,
+                      title: '没有匹配的账单',
+                      subtitle: '试试调整筛选条件，或添加新账单。',
                     );
                   }
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      const PageTitle('账单', '每一笔收支，都在这里'),
-                      const SizedBox(height: 18),
-                      TextField(
-                        controller: searchController,
-                        decoration: const InputDecoration(
-                          labelText: '搜索分类、备注或账户',
-                          prefixIcon: Icon(Icons.search),
+                  final entry = filteredEntries[index - 1];
+                  return EntryTile(
+                    key: ValueKey('bill-${entry.id}'),
+                    entry: entry,
+                    ledger: ledger,
+                    onConfirmDelete: () => _confirmDelete(entry),
+                    onDelete: () => ledger.deleteEntry(entry.id),
+                    onEdit: () =>
+                        entry.pending ? _markPaid(entry) : addEntry(entry),
+                  );
+                }
+
+                final colors = BeColors.of(context);
+                final activeAccountObj = ledger.accounts
+                    .where((a) => a.id == accountFilter)
+                    .toList();
+                final accountLabel = activeAccountObj.isEmpty
+                    ? '全部账户'
+                    : activeAccountObj.first.name;
+                final categoryLabel = effectiveCategoryFilter.isEmpty
+                    ? '全部分类'
+                    : (effectiveCategoryFilter.startsWith('1:')
+                          ? '收入 · ${effectiveCategoryFilter.substring(2)}'
+                          : '支出 · ${effectiveCategoryFilter.substring(2)}');
+                final hasAnyFilter =
+                    search.trim().isNotEmpty ||
+                    accountFilter.isNotEmpty ||
+                    effectiveCategoryFilter.isNotEmpty ||
+                    monthFilter != null ||
+                    dayFilter != null;
+
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    BeBalanceCard(
+                      currency: displayCurrency,
+                      balance:
+                          '${currencySymbol(displayCurrency)} ${money(total)}',
+                      income:
+                          '${currencySymbol(displayCurrency)} ${money(ledger.incomeFor(now, currency: displayCurrency))}',
+                      expense:
+                          '${currencySymbol(displayCurrency)} ${money(ledger.expenseFor(now, currency: displayCurrency))}',
+                      currencies: Account.supportedCurrencies,
+                      onCurrencyChanged: (value) =>
+                          setState(() => displayCurrency = value),
+                      showBalance: _showAccountBalances,
+                      onToggleBalance: _toggleBalanceVisibility,
+                      budgetHint: budgetHint,
+                      budgetOverrun: budgetOverrun,
+                      estimate:
+                          !ledger.accounts.any(
+                            (a) => a.currency != 'CNY' && a.includeInNetWorth,
+                          )
+                          ? '总余额 ¥ ${money(ledger.estimatedCnyCents() ?? 0)}'
+                          : (ledger.estimatedCnyCents() == null
+                                ? '未设置全部汇率，无法折合人民币'
+                                : '总余额（参考折合）¥ ${money(ledger.estimatedCnyCents()!)} · ${ledger.rateSource == 'apihz' ? '接口盒子' : '手动汇率'}，非实时'),
+                    ),
+                    const SizedBox(height: 14),
+                    MonthlyOverview(
+                      ledger: ledger,
+                      currency: displayCurrency,
+                      today: now,
+                      selectedDay: dayFilter,
+                      onDaySelected: _openCalendarDay,
+                    ),
+                    const SizedBox(height: 22),
+                    Row(
+                      children: [
+                        Text(
+                          '账单',
+                          style: TextStyle(
+                            fontSize: 21,
+                            fontWeight: FontWeight.w800,
+                            color: colors.ink,
+                          ),
                         ),
-                        onChanged: (v) => setState(() => search = v),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.surface,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            '${filteredEntries.length} 笔',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: colors.muted,
+                            ),
+                          ),
+                        ),
+                        const Spacer(),
+                        if (hasAnyFilter)
+                          TextButton.icon(
+                            onPressed: () {
+                              searchController.clear();
+                              setState(() {
+                                search = '';
+                                accountFilter = '';
+                                categoryFilter = '';
+                                monthFilter = null;
+                                dayFilter = null;
+                              });
+                            },
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            icon: const Icon(Icons.filter_alt_off_outlined, size: 15),
+                            label: const Text('重置筛选'),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: searchController,
+                      decoration: InputDecoration(
+                        hintText: '搜索分类、备注或账户',
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
+                        prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                        suffixIcon: search.isEmpty
+                            ? null
+                            : IconButton(
+                                visualDensity: VisualDensity.compact,
+                                onPressed: () {
+                                  searchController.clear();
+                                  setState(() => search = '');
+                                },
+                                icon: const Icon(Icons.close_rounded, size: 18),
+                              ),
                       ),
-                      const SizedBox(height: 10),
-                      Row(
+                      onChanged: (v) => setState(() => search = v),
+                    ),
+                    const SizedBox(height: 10),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
                         children: [
-                          Expanded(
-                            child: DropdownButtonFormField<String>(
-                              initialValue:
-                                  ledger.accounts.any(
-                                    (a) => a.id == accountFilter,
-                                  )
-                                  ? accountFilter
-                                  : '',
-                              isExpanded: true,
-                              menuMaxHeight: 360,
-                              decoration: const InputDecoration(
-                                labelText: '账户',
-                                prefixIcon: Icon(
-                                  Icons.account_balance_wallet_outlined,
+                          PopupMenuButton<String>(
+                            tooltip: '按账户筛选',
+                            onSelected: (v) =>
+                                setState(() => accountFilter = v),
+                            itemBuilder: (_) => [
+                              const PopupMenuItem(
+                                value: '',
+                                child: Text('全部账户'),
+                              ),
+                              ...ledger.accounts.map(
+                                (a) => PopupMenuItem(
+                                  value: a.id,
+                                  child: Text(a.name),
                                 ),
                               ),
-                              items: [
-                                const DropdownMenuItem(
-                                  value: '',
-                                  child: Text('全部账户'),
-                                ),
-                                ...ledger.accounts.map(
-                                  (a) => DropdownMenuItem(
-                                    value: a.id,
-                                    child: Text(
-                                      a.name,
-                                      overflow: TextOverflow.ellipsis,
+                            ],
+                            child: _filterPill(
+                              colors,
+                              icon: Icons.account_balance_wallet_outlined,
+                              label: accountLabel,
+                              active: activeAccountObj.isNotEmpty,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          PopupMenuButton<String>(
+                            tooltip: '按分类筛选',
+                            onSelected: (v) =>
+                                setState(() => categoryFilter = v),
+                            itemBuilder: (_) => [
+                              const PopupMenuItem(
+                                value: '',
+                                child: Text('全部分类'),
+                              ),
+                              ...ledger.categoriesFor(false).map(
+                                    (v) => PopupMenuItem(
+                                      value: '0:$v',
+                                      child: Text('支出 · $v'),
                                     ),
                                   ),
-                                ),
-                              ],
-                              onChanged: (v) =>
-                                  setState(() => accountFilter = v ?? ''),
+                              ...ledger.categoriesFor(true).map(
+                                    (v) => PopupMenuItem(
+                                      value: '1:$v',
+                                      child: Text('收入 · $v'),
+                                    ),
+                                  ),
+                            ],
+                            child: _filterPill(
+                              colors,
+                              icon: Icons.category_outlined,
+                              label: categoryLabel,
+                              active: effectiveCategoryFilter.isNotEmpty,
                             ),
                           ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: DropdownButtonFormField<String>(
-                              key: ValueKey('bill-category-$categoryFilter'),
-                              initialValue: effectiveCategoryFilter,
-                              isExpanded: true,
-                              menuMaxHeight: 360,
-                              decoration: const InputDecoration(
-                                labelText: '分类',
-                                prefixIcon: Icon(Icons.category_outlined),
-                              ),
-                              items: [
-                                const DropdownMenuItem(
-                                  value: '',
-                                  child: Text('全部分类'),
-                                ),
-                                ...ledger
-                                    .categoriesFor(false)
-                                    .map(
-                                      (v) => DropdownMenuItem(
-                                        value: '0:$v',
-                                        child: Text(
-                                          '支出 · $v',
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                    ),
-                                ...ledger
-                                    .categoriesFor(true)
-                                    .map(
-                                      (v) => DropdownMenuItem(
-                                        value: '1:$v',
-                                        child: Text(
-                                          '收入 · $v',
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                    ),
-                              ],
-                              onChanged: (v) =>
-                                  setState(() => categoryFilter = v ?? ''),
-                            ),
-                          ),
-                        ],
-                      ),
-                      Row(
-                        children: [
-                          TextButton.icon(
-                            onPressed: () async {
+                          const SizedBox(width: 8),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(20),
+                            onTap: () async {
                               final d = await showDatePicker(
                                 context: context,
                                 initialDate: monthFilter ?? DateTime.now(),
@@ -1453,92 +1567,119 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                 });
                               }
                             },
-                            icon: const Icon(Icons.calendar_month),
-                            label: Text(
-                              monthFilter == null
+                            child: _filterPill(
+                              colors,
+                              icon: Icons.calendar_month_outlined,
+                              label: monthFilter == null
                                   ? '选择月份'
                                   : '${monthFilter!.year} 年 ${monthFilter!.month} 月',
+                              active: monthFilter != null,
                             ),
                           ),
-                          if (monthFilter != null)
+                          if (monthFilter != null) ...[
+                            const SizedBox(width: 4),
                             TextButton(
                               onPressed: () =>
                                   setState(() => monthFilter = null),
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                              ),
                               child: const Text('全部日期'),
                             ),
+                          ],
                         ],
                       ),
-                      if (dayFilter != null)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
+                    ),
+                    if (dayFilter != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.accentSoft,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
                           child: Row(
                             children: [
+                              Icon(
+                                Icons.event_available_rounded,
+                                size: 16,
+                                color: colors.accent,
+                              ),
+                              const SizedBox(width: 6),
                               Expanded(
                                 child: Text(
                                   '${dayFilter!.year} 年 ${dayFilter!.month} 月 ${dayFilter!.day} 日',
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontWeight: FontWeight.w700,
+                                    fontSize: 13,
+                                    color: colors.accent,
                                   ),
                                 ),
                               ),
                               TextButton(
                                 onPressed: () =>
                                     setState(() => dayFilter = null),
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                ),
                                 child: const Text('清除日期'),
                               ),
                             ],
                           ),
                         ),
-                      if (_pendingCaptures.isNotEmpty) ...[
-                        const SizedBox(height: 6),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              '识别待确认（${_pendingCaptures.length}）',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: BeColors.of(context).accent,
-                              ),
+                      ),
+                    if (_pendingCaptures.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            '识别待确认（${_pendingCaptures.length}）',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: colors.accent,
                             ),
-                            TextButton(
-                              onPressed: () => Navigator.of(context)
-                                  .push(
-                                    MaterialPageRoute<void>(
-                                      builder: (_) =>
-                                          AutoCapturePage(ledger: ledger),
-                                    ),
-                                  )
-                                  .then((_) => _refreshPendingCaptures()),
-                              child: const Text('全部管理'),
-                            ),
-                          ],
-                        ),
-                        ..._pendingCaptures.map((payment) {
-                          final suggested = CaptureRuleStore().suggest(
-                            payment,
-                            ledger,
-                            _captureRules,
-                          );
-                          return PendingCaptureTile(
-                            key: ValueKey('pending-${payment.id}'),
-                            payment: payment,
-                            suggestedCategory: suggested.category,
-                            onConfirm: () => _confirmPendingCapture(payment),
-                            onEdit: () => _editPendingCapture(payment),
-                            onDismiss: () => _dismissPendingCapture(payment),
-                          );
-                        }),
-                        const SizedBox(height: 4),
-                      ],
+                          ),
+                          TextButton(
+                            onPressed: () => Navigator.of(context)
+                                .push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) =>
+                                        AutoCapturePage(ledger: ledger),
+                                  ),
+                                )
+                                .then((_) => _refreshPendingCaptures()),
+                            child: const Text('全部管理'),
+                          ),
+                        ],
+                      ),
+                      ..._pendingCaptures.map((payment) {
+                        final suggested = CaptureRuleStore().suggest(
+                          payment,
+                          ledger,
+                          _captureRules,
+                        );
+                        return PendingCaptureTile(
+                          key: ValueKey('pending-${payment.id}'),
+                          payment: payment,
+                          suggestedCategory: suggested.category,
+                          onConfirm: () => _confirmPendingCapture(payment),
+                          onEdit: () => _editPendingCapture(payment),
+                          onDismiss: () => _dismissPendingCapture(payment),
+                        );
+                      }),
                     ],
-                  );
-                },
-              )
-            else
-              const SizedBox.shrink(),
-            if (visitedTabs.contains(2))
+                    const SizedBox(height: 10),
+                  ],
+                );
+              },
+            ),
+            if (visitedTabs.contains(1))
               ReorderableListView.builder(
                 padding: const EdgeInsets.fromLTRB(20, 20, 20, 100),
                 buildDefaultDragHandles: false,
@@ -1702,7 +1843,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               )
             else
               const SizedBox.shrink(),
-            if (visitedTabs.contains(3))
+            if (visitedTabs.contains(2))
               ReportView(ledger: ledger)
             else
               const SizedBox.shrink(),
@@ -1712,7 +1853,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       floatingActionButton: BePressFeedback(
         child: FloatingActionButton.extended(
           onPressed: addEntry,
-          backgroundColor: teal,
+          backgroundColor: BeColors.of(context).accent,
           foregroundColor: Colors.white,
           icon: const Icon(Icons.add),
           label: const Text('记一笔'),
@@ -1727,6 +1868,46 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ),
     );
   }
+
+  Widget _filterPill(
+    BeColors colors, {
+    required IconData icon,
+    required String label,
+    required bool active,
+  }) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+    decoration: BoxDecoration(
+      color: active ? colors.accentSoft : colors.card,
+      borderRadius: BorderRadius.circular(20),
+      border: Border.all(color: active ? colors.accent : colors.border),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 15, color: active ? colors.accent : colors.muted),
+        const SizedBox(width: 5),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 115),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+              color: active ? colors.accent : colors.ink,
+            ),
+          ),
+        ),
+        const SizedBox(width: 2),
+        Icon(
+          Icons.keyboard_arrow_down_rounded,
+          size: 16,
+          color: active ? colors.accent : colors.muted,
+        ),
+      ],
+    ),
+  );
 
   Future<void> addTransfer() async {
     if (ledger.accounts.length < 2) {
@@ -2025,15 +2206,18 @@ class PendingCaptureTile extends StatelessWidget {
                     horizontal: 14,
                     vertical: 6,
                   ),
-                  leading: CircleAvatar(
-                    backgroundColor: colors.accentSoft,
-                    child: Icon(
-                      payment.income
-                          ? Icons.south_west_rounded
-                          : Icons.bolt_rounded,
-                      color: colors.accent,
-                      size: 19,
-                    ),
+                  leading: Builder(
+                    builder: (_) {
+                      final vis = CategoryVisuals.resolve(
+                        suggestedCategory,
+                        income: payment.income,
+                        isDark: colors.isDark,
+                      );
+                      return CircleAvatar(
+                        backgroundColor: vis.background,
+                        child: Icon(vis.icon, color: vis.foreground, size: 19),
+                      );
+                    },
                   ),
                   onTap: onEdit,
                   title: Row(
@@ -2162,15 +2346,18 @@ class EntryTile extends StatelessWidget {
                   horizontal: 16,
                   vertical: 5,
                 ),
-                leading: CircleAvatar(
-                  backgroundColor: entry.income
-                      ? colors.successSoft
-                      : colors.accentSoft,
-                  child: Icon(
-                    entry.income ? Icons.south_west : Icons.north_east,
-                    color: entry.income ? colors.success : colors.ink,
-                    size: 19,
-                  ),
+                leading: Builder(
+                  builder: (_) {
+                    final vis = CategoryVisuals.resolve(
+                      entry.category,
+                      income: entry.income,
+                      isDark: colors.isDark,
+                    );
+                    return CircleAvatar(
+                      backgroundColor: vis.background,
+                      child: Icon(vis.icon, color: vis.foreground, size: 19),
+                    );
+                  },
                 ),
                 onTap: onEdit,
                 title: Text(
@@ -2509,145 +2696,499 @@ class _ReportViewState extends State<ReportView> {
     );
     final rows = r.categories.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
+    final net = r.income - r.expenses;
+    final savingsRate = r.income > 0
+        ? ((net / r.income) * 100).clamp(-999.0, 100.0)
+        : null;
+    final nowDt = DateTime.now();
+    int periodDays;
+    if (month == 0) {
+      final isCurrentYear = year == nowDt.year;
+      periodDays = isCurrentYear
+          ? nowDt.difference(DateTime(year, 1, 1)).inDays + 1
+          : DateTime(year + 1, 1, 1).difference(DateTime(year, 1, 1)).inDays;
+    } else {
+      final isCurrentMonth = year == nowDt.year && month == nowDt.month;
+      periodDays = isCurrentMonth
+          ? nowDt.day
+          : DateTime(year, month + 1, 0).day;
+    }
+    final dailyAvgExpense = periodDays > 0 ? r.expenses ~/ periodDays : 0;
+    final topCategory = rows.isEmpty ? null : rows.first;
+    final topShare = (topCategory != null && r.expenses > 0)
+        ? ((topCategory.value / r.expenses) * 100).toStringAsFixed(0)
+        : null;
+    final c = BeColors.of(context);
+    final sym = currencySymbol(currency);
+    final matchingAccounts = widget.ledger.accounts
+        .where((a) => a.currency == currency)
+        .toList();
+    final selectedAccountName = selectedAccount.isEmpty
+        ? '全部账户'
+        : matchingAccounts
+              .firstWhere(
+                (a) => a.id == selectedAccount,
+                orElse: () => matchingAccounts.first,
+              )
+              .name;
+
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 100),
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 100),
       children: [
         Row(
           children: [
-            const Expanded(child: PageTitle('统计', '按时间和账户查看收支')),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              decoration: BoxDecoration(
-                color: BeColors.of(context).surface,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<String>(
-                  value: currency,
-                  isDense: true,
-                  dropdownColor: BeColors.of(context).card,
-                  icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
-                  items: Account.supportedCurrencies
-                      .map(
-                        (v) => DropdownMenuItem(
-                          value: v,
-                          child: Text(
-                            v,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (v) {
-                    if (v != null) {
-                      setState(() {
-                        currency = v;
-                        account = '';
-                      });
-                    }
-                  },
-                ),
+            const Expanded(child: PageTitle('统计', '多维收支结构与预算透视')),
+            PopupMenuButton<String>(
+              tooltip: '切换统计币种',
+              onSelected: (v) => setState(() {
+                currency = v;
+                account = '';
+              }),
+              itemBuilder: (_) => Account.supportedCurrencies
+                  .map((v) => PopupMenuItem(value: v, child: Text(v)))
+                  .toList(),
+              child: _reportPill(
+                c,
+                icon: Icons.paid_outlined,
+                label: currency,
+                active: true,
               ),
             ),
           ],
         ),
-        const SizedBox(height: 12),
-        Card(
-          child: ListTile(
-            title: Text(
-              widget.ledger.monthlyBudgetCents == 0
-                  ? '每月预算未设置'
-                  : '本月预算 ¥ ${money(widget.ledger.monthlyBudgetCents)}',
-            ),
-            subtitle: Text(
-              widget.ledger.monthlyBudgetCents == 0
-                  ? '设置每月支出上限'
-                  : '本月支出 ¥ ${money(widget.ledger.expenseFor(DateTime.now()))} · ${widget.ledger.expenseFor(DateTime.now()) > widget.ledger.monthlyBudgetCents ? '已超预算' : '预算内'}',
-            ),
-            trailing: TextButton(onPressed: setBudget, child: const Text('设置')),
-          ),
-        ),
-        const SizedBox(height: 18),
-        Row(
-          children: [
-            Expanded(
-              child: DropdownButtonFormField<int>(
-                initialValue: year,
-                decoration: const InputDecoration(labelText: '年份'),
-                items: years
-                    .map((y) => DropdownMenuItem(value: y, child: Text('$y 年')))
+        const SizedBox(height: 14),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              PopupMenuButton<int>(
+                tooltip: '选择年份',
+                onSelected: (v) => setState(() => year = v),
+                itemBuilder: (_) => years
+                    .map((y) => PopupMenuItem(value: y, child: Text('$y 年')))
                     .toList(),
-                onChanged: (v) => setState(() => year = v!),
+                child: _reportPill(
+                  c,
+                  icon: Icons.event_note_rounded,
+                  label: '$year 年',
+                  active: false,
+                ),
               ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: DropdownButtonFormField<int>(
-                initialValue: month,
-                decoration: const InputDecoration(labelText: '月份'),
-                items: [
-                  const DropdownMenuItem(value: 0, child: Text('全年')),
+              const SizedBox(width: 8),
+              PopupMenuButton<int>(
+                tooltip: '选择月份',
+                onSelected: (v) => setState(() => month = v),
+                itemBuilder: (_) => [
+                  const PopupMenuItem(value: 0, child: Text('全年')),
                   ...List.generate(
                     12,
-                    (i) => DropdownMenuItem(
+                    (i) => PopupMenuItem(
                       value: i + 1,
                       child: Text('${i + 1} 月'),
                     ),
                   ),
                 ],
-                onChanged: (v) => setState(() => month = v!),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        DropdownButtonFormField<String>(
-          key: ValueKey('report-account-$currency-$selectedAccount'),
-          initialValue: selectedAccount,
-          decoration: const InputDecoration(labelText: '账户'),
-          items: [
-            const DropdownMenuItem(value: '', child: Text('全部账户')),
-            ...widget.ledger.accounts
-                .where((a) => a.currency == currency)
-                .map((a) => DropdownMenuItem(value: a.id, child: Text(a.name))),
-          ],
-          onChanged: (v) => setState(() => account = v ?? ''),
-        ),
-        const SizedBox(height: 18),
-        Container(
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            color: BeColors.of(context).isDark
-                ? const Color(0xff1e2430)
-                : navy,
-            borderRadius: BorderRadius.circular(20),
-            border: BeColors.of(context).isDark
-                ? Border.all(color: BeColors.of(context).border)
-                : null,
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Summary(
-                  label: '收入',
-                  amount: r.income,
-                  currency: currency,
+                child: _reportPill(
+                  c,
+                  icon: Icons.date_range_rounded,
+                  label: month == 0 ? '全年' : '$month 月',
+                  active: month != 0,
                 ),
               ),
-              Expanded(
-                child: Summary(
-                  label: '支出',
-                  amount: r.expenses,
-                  currency: currency,
+              const SizedBox(width: 8),
+              PopupMenuButton<String>(
+                tooltip: '筛选账户',
+                onSelected: (v) => setState(() => account = v),
+                itemBuilder: (_) => [
+                  const PopupMenuItem(value: '', child: Text('全部账户')),
+                  ...matchingAccounts.map(
+                    (a) => PopupMenuItem(value: a.id, child: Text(a.name)),
+                  ),
+                ],
+                child: _reportPill(
+                  c,
+                  icon: Icons.account_balance_wallet_outlined,
+                  label: selectedAccountName,
+                  active: selectedAccount.isNotEmpty,
                 ),
               ),
             ],
           ),
         ),
         const SizedBox(height: 16),
+        // Bento Block 1: Net Cashflow & 2x2 Metrics
+        Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: c.card,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: c.border),
+            boxShadow: [
+              BoxShadow(
+                color: c.shadow,
+                blurRadius: 20,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Text(
+                    month == 0 ? '$year 全年净结余' : '$month 月净结余',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: c.muted,
+                    ),
+                  ),
+                  const Spacer(),
+                  if (savingsRate != null)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: net >= 0
+                            ? c.successSoft
+                            : c.danger.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        '结余率 ${savingsRate.toStringAsFixed(1)}%',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: net >= 0 ? c.success : c.danger,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '${net >= 0 ? '+' : '−'}$sym ${money(net.abs())}',
+                  style: TextStyle(
+                    fontSize: 30,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.8,
+                    color: net >= 0 ? c.ink : c.danger,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: _bentoMetricTile(
+                      c,
+                      label: '期间收入',
+                      value: '$sym ${money(r.income)}',
+                      icon: Icons.south_west_rounded,
+                      tint: c.success,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _bentoMetricTile(
+                      c,
+                      label: '期间支出',
+                      value: '$sym ${money(r.expenses)}',
+                      icon: Icons.north_east_rounded,
+                      tint: c.accent,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: _bentoMetricTile(
+                      c,
+                      label: '日均支出（$periodDays 天）',
+                      value: '$sym ${money(dailyAvgExpense)}',
+                      icon: Icons.today_rounded,
+                      tint: const Color(0xFFD97706),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _bentoMetricTile(
+                      c,
+                      label: '头号开支分类',
+                      value: topCategory == null
+                          ? '暂无支出'
+                          : '${topCategory.key} ($topShare%)',
+                      icon: Icons.pie_chart_outline_rounded,
+                      tint: const Color(0xFF7C3AED),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        // Bento Block 2: Monthly Budget Card
+        Builder(
+          builder: (context) {
+            final budget = widget.ledger.monthlyBudgetCents;
+            final spent = widget.ledger.expenseFor(nowDt);
+            final remain = budget - spent;
+            final daysInMonth = DateTime(nowDt.year, nowDt.month + 1, 0).day;
+            final daysLeft = (daysInMonth - nowDt.day + 1).clamp(1, 31);
+            final pct = budget > 0
+                ? ((spent / budget) * 100).clamp(0.0, 999.0)
+                : 0.0;
+            return Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: c.card,
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(color: c.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: c.accentSoft,
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                        child: Icon(
+                          Icons.track_changes_rounded,
+                          size: 18,
+                          color: c.accent,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              budget == 0
+                                  ? '本月人民币预算未设置'
+                                  : '本月预算 ¥ ${money(budget)}',
+                              style: TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w800,
+                                color: c.ink,
+                              ),
+                            ),
+                            Text(
+                              budget == 0
+                                  ? '设置月度上限后自动计算日均可花生活费'
+                                  : (remain >= 0
+                                        ? '已用 ${pct.toStringAsFixed(0)}% · 剩余 ¥ ${money(remain)} · 日均可花 ¥ ${money(remain ~/ daysLeft)}'
+                                        : '本月已支 ¥ ${money(spent)} · 超出预算 ¥ ${money(-remain)}'),
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: remain < 0 && budget > 0
+                                    ? c.danger
+                                    : c.muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      FilledButton.tonal(
+                        onPressed: setBudget,
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                        ),
+                        child: const Text('设置'),
+                      ),
+                    ],
+                  ),
+                  if (budget > 0) ...[
+                    const SizedBox(height: 12),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: LinearProgressIndicator(
+                        minHeight: 8,
+                        value: (spent / budget).clamp(0.0, 1.0),
+                        backgroundColor: c.surface,
+                        color: remain < 0 ? c.danger : c.accent,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 14),
+        // Bento Block 3: Category Structure Card
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: c.card,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: c.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Text(
+                    '支出分类占比',
+                    style: TextStyle(
+                      color: c.ink,
+                      fontSize: 16.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const Spacer(),
+                  if (rows.isNotEmpty)
+                    Text(
+                      '共 ${rows.length} 类',
+                      style: TextStyle(color: c.muted, fontSize: 12),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              if (rows.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 18),
+                  child: Center(
+                    child: Text(
+                      '当前筛选范围内暂无支出记录',
+                      style: TextStyle(color: c.muted, fontSize: 13),
+                    ),
+                  ),
+                )
+              else ...[
+                // Stacked multi-segment proportion bar
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: SizedBox(
+                    height: 11,
+                    child: Row(
+                      children: [
+                        for (var i = 0; i < rows.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 2),
+                          Expanded(
+                            flex: (rows[i].value * 1000 ~/
+                                    (r.expenses == 0 ? 1 : r.expenses))
+                                .clamp(15, 1000),
+                            child: ColoredBox(
+                              color: CategoryVisuals.resolve(
+                                rows[i].key,
+                                income: false,
+                                isDark: c.isDark,
+                              ).foreground,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                for (var i = 0; i < rows.length; i++) ...[
+                  if (i > 0) const Divider(height: 18),
+                  Builder(
+                    builder: (_) {
+                      final item = rows[i];
+                      final ratio =
+                          r.expenses == 0 ? 0.0 : item.value / r.expenses;
+                      final vis = CategoryVisuals.resolve(
+                        item.key,
+                        income: false,
+                        isDark: c.isDark,
+                      );
+                      return Row(
+                        children: [
+                          Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: vis.background,
+                              borderRadius: BorderRadius.circular(11),
+                            ),
+                            child: Icon(
+                              vis.icon,
+                              color: vis.foreground,
+                              size: 18,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        item.key,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 14,
+                                          color: c.ink,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      '${(ratio * 100).toStringAsFixed(1)}%',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: c.muted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 5),
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(4),
+                                  child: LinearProgressIndicator(
+                                    minHeight: 5,
+                                    value: ratio.clamp(0.0, 1.0),
+                                    backgroundColor: c.surface,
+                                    color: vis.foreground,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Text(
+                            '$sym ${money(item.value)}',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 14.5,
+                              color: c.ink,
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        // Bento Block 4: AI Analysis Card
         AiAnalysisPanel(
           key: ValueKey('ai-$year-$month-$currency-$selectedAccount'),
           ledger: widget.ledger,
@@ -2657,37 +3198,95 @@ class _ReportViewState extends State<ReportView> {
           currency: currency,
           singleAccount: selectedAccount.isNotEmpty,
         ),
-        const SizedBox(height: 24),
-        Text(
-          '支出分类',
-          style: TextStyle(
-            color: BeColors.of(context).ink,
-            fontSize: 18,
-            fontWeight: FontWeight.w800,
-          ),
-        ),
-        const SizedBox(height: 10),
-        if (rows.isEmpty)
-          const EmptyState(
-            icon: Icons.bar_chart,
-            title: '暂无支出',
-            subtitle: '选择其他时间或账户查看。',
-          )
-        else
-          ...rows.map(
-            (e) => Card(
-              child: ListTile(
-                title: Text(e.key),
-                subtitle: LinearProgressIndicator(
-                  value: r.expenses == 0 ? 0 : e.value / r.expenses,
-                ),
-                trailing: Text('${currencySymbol(currency)} ${money(e.value)}'),
-              ),
-            ),
-          ),
       ],
     );
   }
+
+  Widget _reportPill(
+    BeColors c, {
+    required IconData icon,
+    required String label,
+    required bool active,
+  }) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+    decoration: BoxDecoration(
+      color: active ? c.accentSoft : c.card,
+      borderRadius: BorderRadius.circular(20),
+      border: Border.all(color: active ? c.accent : c.border),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 15, color: active ? c.accent : c.muted),
+        const SizedBox(width: 5),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 120),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+              color: active ? c.accent : c.ink,
+            ),
+          ),
+        ),
+        const SizedBox(width: 2),
+        Icon(
+          Icons.keyboard_arrow_down_rounded,
+          size: 16,
+          color: active ? c.accent : c.muted,
+        ),
+      ],
+    ),
+  );
+
+  Widget _bentoMetricTile(
+    BeColors c, {
+    required String label,
+    required String value,
+    required IconData icon,
+    required Color tint,
+  }) => Container(
+    padding: const EdgeInsets.all(12),
+    decoration: BoxDecoration(
+      color: c.surface,
+      borderRadius: BorderRadius.circular(16),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(icon, size: 14, color: tint),
+            const SizedBox(width: 5),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, color: c.muted),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            value,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w800,
+              color: c.ink,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class TransferForm extends StatefulWidget {

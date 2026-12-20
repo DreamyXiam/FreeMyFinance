@@ -543,7 +543,7 @@ class Ledger extends ChangeNotifier {
     }
   }
 
-  String exportBackup() => jsonEncode({
+  String exportBackup({bool forCloudSync = false}) => jsonEncode({
     'format': 'FreeMyFinance',
     'version': 13,
     'expenseCategories': expenseCategories,
@@ -556,11 +556,23 @@ class Ledger extends ChangeNotifier {
     'ratesUpdatedAt': ratesUpdatedAt?.toIso8601String(),
     'monthlyBudgetCents': monthlyBudgetCents,
     'recurring': recurring.map((r) => r.toJson()).toList(),
-    'accounts': accounts.map((a) => a.toJson()).toList(),
+    'accounts': accounts
+        .map((a) {
+          final j = a.toJson();
+          if (forCloudSync) {
+            // Never sync local secure-storage pointers, full card numbers, or CVV.
+            j['cardRef'] = '';
+          }
+          return j;
+        })
+        .toList(),
     'entries': entries.map((e) => e.toJson()).toList(),
   });
 
-  Future<void> restoreBackup(String text) async {
+  Future<void> restoreBackup(
+    String text, {
+    bool preserveLocalCardRefs = false,
+  }) async {
     try {
       final data = jsonDecode(text);
       if (data is! Map<String, dynamic> ||
@@ -666,7 +678,35 @@ class Ledger extends ChangeNotifier {
                     (item['paymentDay'] as int) > 31))) {
           throw const FormatException('账户数据无效');
         }
-        final a = Account.fromJson(item);
+        var a = Account.fromJson(item);
+        if (preserveLocalCardRefs && a.cardRef.isEmpty) {
+          for (final prev in accounts) {
+            if (prev.id == a.id &&
+                prev.cardRef.isNotEmpty &&
+                prev.lastFour == a.lastFour) {
+              a = Account(
+                id: a.id,
+                name: a.name,
+                openingCents: a.openingCents,
+                imageUrl: a.imageUrl,
+                iconPngBase64: a.iconPngBase64,
+                currency: a.currency,
+                kind: a.kind,
+                lastFour: a.lastFour,
+                note: a.note,
+                instrument: a.instrument,
+                expiry: a.expiry,
+                cardRef: prev.cardRef,
+                includeInNetWorth: a.includeInNetWorth,
+                showNoteOnCard: a.showNoteOnCard,
+                creditLimitCents: a.creditLimitCents,
+                statementDay: a.statementDay,
+                paymentDay: a.paymentDay,
+              );
+              break;
+            }
+          }
+        }
         if (!ids.add(a.id)) throw const FormatException('账户编号重复');
         newAccounts.add(a);
       }

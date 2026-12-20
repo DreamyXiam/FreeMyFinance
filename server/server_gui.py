@@ -1,0 +1,900 @@
+"""FreeMyFinance 云同步服务端桌面控制台（shadcn/ui Zinc 风格）.
+
+零额外第三方依赖（纯标准库 tkinter），专为 Windows Server 2022 公网直连设计：
+- 极简 Zinc 黑白灰 1px 描边卡片、胶囊分段 Tab、状态 Badge、高对比扁平按钮
+- 一键启动 / 停止 / 重启后端服务，实时健康检查 JSON 预览
+- 应用版本发布（直接写入 /api/v1/app/update 国内直连更新接口，仅几百字节 JSON）
+- 用户列表（仅元数据，账本全程 AES-256-GCM 加密）与实时滚动终端日志
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+import urllib.request
+from pathlib import Path
+from tkinter import messagebox, scrolledtext, ttk
+
+BASE_DIR = Path(__file__).resolve().parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+import app as sync_app  # noqa: E402
+
+# shadcn/ui Zinc light palette
+BG = "#FAFAFA"
+CARD = "#FFFFFF"
+MUTED_BG = "#F4F4F5"
+BORDER = "#E4E4E7"
+FG = "#09090B"
+MUTED_FG = "#71717A"
+PRIMARY = "#18181B"
+PRIMARY_HOVER = "#27272A"
+PRIMARY_FG = "#FAFAFA"
+DANGER = "#DC2626"
+DANGER_BG = "#FEF2F2"
+DANGER_BORDER = "#FECACA"
+OK = "#10B981"
+OK_BG = "#ECFDF5"
+OK_FG = "#047857"
+OK_BORDER = "#A7F3D0"
+WARN = "#D97706"
+WARN_BG = "#FFFBEB"
+WARN_BORDER = "#FDE68A"
+
+FONT_UI = "Microsoft YaHei UI"
+FONT_MONO = "Consolas"
+
+
+def _fmt_bytes(b: int) -> str:
+    if b <= 0:
+        return "0 B"
+    if b < 1024:
+        return f"{b} B"
+    if b < 1024 * 1024:
+        return f"{b / 1024:.1f} KB"
+    return f"{b / (1024 * 1024):.2f} MB"
+
+
+def _fmt_ts(ts: int | None) -> str:
+    if not ts:
+        return "从未"
+    return dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+
+
+class ShadcnButton(tk.Label):
+    """Flat 1px-bordered button mimicking shadcn/ui Button variants."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        text: str,
+        command,
+        variant: str = "outline",
+        padx: int = 14,
+        pady: int = 7,
+        font_size: int = 9,
+    ) -> None:
+        self._command = command
+        self._variant = variant
+        self._disabled = False
+
+        if variant == "primary":
+            self._bg, self._hover, self._fg, self._bd = PRIMARY, PRIMARY_HOVER, PRIMARY_FG, PRIMARY
+        elif variant == "secondary":
+            self._bg, self._hover, self._fg, self._bd = MUTED_BG, "#E4E4E7", FG, MUTED_BG
+        elif variant == "destructive":
+            self._bg, self._hover, self._fg, self._bd = DANGER_BG, "#FEE2E2", DANGER, DANGER_BORDER
+        else:  # outline
+            self._bg, self._hover, self._fg, self._bd = CARD, MUTED_BG, FG, BORDER
+
+        super().__init__(
+            parent,
+            text=text,
+            font=(FONT_UI, font_size, "bold" if variant == "primary" else "normal"),
+            bg=self._bg,
+            fg=self._fg,
+            padx=padx,
+            pady=pady,
+            cursor="hand2",
+            highlightthickness=1,
+            highlightbackground=self._bd,
+            highlightcolor=self._bd,
+        )
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<Button-1>", self._on_click)
+
+    def _on_enter(self, _e=None) -> None:
+        if not self._disabled:
+            self.configure(bg=self._hover)
+
+    def _on_leave(self, _e=None) -> None:
+        if not self._disabled:
+            self.configure(bg=self._bg)
+
+    def _on_click(self, _e=None) -> None:
+        if not self._disabled and self._command:
+            self._command()
+
+    def set_disabled(self, disabled: bool) -> None:
+        self._disabled = disabled
+        if disabled:
+            self.configure(bg=MUTED_BG, fg="#A1A1AA", highlightbackground=BORDER, cursor="arrow")
+        else:
+            self.configure(bg=self._bg, fg=self._fg, highlightbackground=self._bd, cursor="hand2")
+
+    def set_text(self, text: str) -> None:
+        self.configure(text=text)
+
+
+def _card(parent: tk.Widget, padx: int = 16, pady: int = 14) -> tk.Frame:
+    return tk.Frame(
+        parent,
+        bg=CARD,
+        highlightthickness=1,
+        highlightbackground=BORDER,
+        highlightcolor=BORDER,
+        padx=padx,
+        pady=pady,
+    )
+
+
+def _entry(parent: tk.Widget, width: int = 20) -> tk.Entry:
+    return tk.Entry(
+        parent,
+        width=width,
+        font=(FONT_UI, 9),
+        bg=CARD,
+        fg=FG,
+        insertbackground=FG,
+        relief=tk.FLAT,
+        highlightthickness=1,
+        highlightbackground=BORDER,
+        highlightcolor=FG,
+    )
+
+
+class ServerGuiApp(tk.Tk):
+    def __init__(self) -> None:
+        super().__init__()
+        self.title("FreeMyFinance Sync Server")
+        self.geometry("1000x760")
+        self.minsize(860, 660)
+        self.configure(bg=BG)
+
+        self.settings = sync_app.get_settings()
+        self.proc: subprocess.Popen[str] | None = None
+        self._closing = False
+        self._last_log_text = ""
+        self._active_tab = "overview"
+
+        self._configure_ttk_table()
+        self._build_layout()
+        self._load_app_update_fields()
+        self._refresh_status()
+        self._refresh_users()
+        self._refresh_logs()
+
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.after(2000, self._poll_tick)
+
+    def _configure_ttk_table(self) -> None:
+        style = ttk.Style(self)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure(
+            "Shadcn.Treeview",
+            background=CARD,
+            foreground=FG,
+            fieldbackground=CARD,
+            borderwidth=0,
+            rowheight=34,
+            font=(FONT_UI, 9),
+        )
+        style.configure(
+            "Shadcn.Treeview.Heading",
+            background=BG,
+            foreground=MUTED_FG,
+            borderwidth=0,
+            relief=tk.FLAT,
+            font=(FONT_UI, 9, "bold"),
+            padding=(8, 8),
+        )
+        style.map(
+            "Shadcn.Treeview",
+            background=[("selected", MUTED_BG)],
+            foreground=[("selected", FG)],
+        )
+
+    def _build_layout(self) -> None:
+        root = tk.Frame(self, bg=BG)
+        root.pack(fill=tk.BOTH, expand=True, padx=22, pady=18)
+
+        # --- Header ---
+        header = tk.Frame(root, bg=BG)
+        header.pack(fill=tk.X, pady=(0, 14))
+
+        h_left = tk.Frame(header, bg=BG)
+        h_left.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        title_row = tk.Frame(h_left, bg=BG)
+        title_row.pack(anchor="w")
+
+        logo = tk.Label(
+            title_row,
+            text="¥",
+            font=(FONT_UI, 11, "bold"),
+            bg=PRIMARY,
+            fg=PRIMARY_FG,
+            width=3,
+            height=1,
+            pady=4,
+        )
+        logo.pack(side=tk.LEFT, padx=(0, 10))
+
+        tk.Label(
+            title_row,
+            text="FreeMyFinance Sync Server",
+            font=(FONT_UI, 15, "bold"),
+            bg=BG,
+            fg=FG,
+        ).pack(side=tk.LEFT)
+
+        self.status_badge = tk.Label(
+            title_row,
+            text="● 已停止",
+            font=(FONT_UI, 8, "bold"),
+            bg=MUTED_BG,
+            fg=MUTED_FG,
+            padx=10,
+            pady=3,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+        )
+        self.status_badge.pack(side=tk.LEFT, padx=(12, 0))
+
+        self.sub_label = tk.Label(
+            h_left,
+            text=f"监听 {self.settings.host}:{self.settings.port} · 纯 JSON 接口（无 Web 后台）· GZip 已启用",
+            font=(FONT_UI, 9),
+            bg=BG,
+            fg=MUTED_FG,
+        )
+        self.sub_label.pack(anchor="w", pady=(5, 0))
+
+        h_right = tk.Frame(header, bg=BG)
+        h_right.pack(side=tk.RIGHT, anchor="center")
+
+        self.btn_start = ShadcnButton(h_right, "启动服务", self.start_server, variant="primary")
+        self.btn_start.pack(side=tk.LEFT, padx=(0, 6))
+        self.btn_stop = ShadcnButton(h_right, "停止", self.stop_server, variant="destructive")
+        self.btn_stop.pack(side=tk.LEFT, padx=(0, 6))
+        self.btn_restart = ShadcnButton(h_right, "重启", self.restart_server, variant="outline")
+        self.btn_restart.pack(side=tk.LEFT)
+
+        # --- KPI Row (4 clean hairline cards) ---
+        kpi_row = tk.Frame(root, bg=BG)
+        kpi_row.pack(fill=tk.X, pady=(0, 14))
+        for i in range(4):
+            kpi_row.columnconfigure(i, weight=1, uniform="kpi")
+
+        self.var_users = tk.StringVar(value="-")
+        self.var_snaps = tk.StringVar(value="-")
+        self.var_dbsize = tk.StringVar(value="-")
+        self.var_uptime = tk.StringVar(value="未运行")
+
+        kpi_defs = [
+            ("注册用户", self.var_users, "账户总数"),
+            ("加密快照", self.var_snaps, "AES-256-GCM 密文"),
+            ("数据库占用", self.var_dbsize, "含 WAL 事务日志"),
+            ("运行状态", self.var_uptime, "uptime / 注册开关"),
+        ]
+        for idx, (label, var, hint) in enumerate(kpi_defs):
+            c = _card(kpi_row, padx=16, pady=12)
+            c.grid(row=0, column=idx, sticky="nsew", padx=(0 if idx == 0 else 10, 0))
+            tk.Label(c, text=label, font=(FONT_UI, 9), bg=CARD, fg=MUTED_FG).pack(anchor="w")
+            tk.Label(c, textvariable=var, font=(FONT_UI, 16, "bold"), bg=CARD, fg=FG).pack(anchor="w", pady=(4, 2))
+            tk.Label(c, text=hint, font=(FONT_UI, 8), bg=CARD, fg=MUTED_FG).pack(anchor="w")
+
+        # --- Segmented Tabs (shadcn TabsList style) ---
+        tabs_wrap = tk.Frame(root, bg=BG)
+        tabs_wrap.pack(fill=tk.X, pady=(0, 12))
+
+        self.tabs_bar = tk.Frame(
+            tabs_wrap,
+            bg=MUTED_BG,
+            padx=4,
+            pady=4,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+        )
+        self.tabs_bar.pack(side=tk.LEFT)
+
+        self._tab_buttons: dict[str, tk.Label] = {}
+        for key, label in [
+            ("overview", "概览与版本发布"),
+            ("users", "用户管理"),
+            ("logs", "运行日志"),
+        ]:
+            lbl = tk.Label(
+                self.tabs_bar,
+                text=label,
+                font=(FONT_UI, 9, "bold"),
+                padx=16,
+                pady=6,
+                cursor="hand2",
+            )
+            lbl.pack(side=tk.LEFT, padx=2)
+            lbl.bind("<Button-1>", lambda _e, k=key: self._switch_tab(k))
+            self._tab_buttons[key] = lbl
+
+        # Quick refresh on right side of tabs row
+        right_tools = tk.Frame(tabs_wrap, bg=BG)
+        right_tools.pack(side=tk.RIGHT)
+        ShadcnButton(right_tools, "打开 .env", self.open_env_file, variant="outline", padx=11, pady=5, font_size=8).pack(side=tk.LEFT, padx=(0, 6))
+        ShadcnButton(right_tools, "数据目录", self.open_data_dir, variant="outline", padx=11, pady=5, font_size=8).pack(side=tk.LEFT, padx=(0, 6))
+        ShadcnButton(right_tools, "刷新全部", self._refresh_all, variant="secondary", padx=11, pady=5, font_size=8).pack(side=tk.LEFT)
+
+        # --- Tab Content Container ---
+        self.body = tk.Frame(root, bg=BG)
+        self.body.pack(fill=tk.BOTH, expand=True)
+
+        self.tab_frames: dict[str, tk.Frame] = {
+            "overview": tk.Frame(self.body, bg=BG),
+            "users": tk.Frame(self.body, bg=BG),
+            "logs": tk.Frame(self.body, bg=BG),
+        }
+
+        self._build_overview_tab(self.tab_frames["overview"])
+        self._build_users_tab(self.tab_frames["users"])
+        self._build_logs_tab(self.tab_frames["logs"])
+        self._switch_tab("overview")
+
+    def _switch_tab(self, key: str) -> None:
+        self._active_tab = key
+        for k, f in self.tab_frames.items():
+            f.pack_forget()
+            btn = self._tab_buttons[k]
+            if k == key:
+                btn.configure(bg=CARD, fg=FG, highlightthickness=1, highlightbackground=BORDER)
+            else:
+                btn.configure(bg=MUTED_BG, fg=MUTED_FG, highlightthickness=0)
+        self.tab_frames[key].pack(fill=tk.BOTH, expand=True)
+
+    def _build_overview_tab(self, parent: tk.Frame) -> None:
+        # Card 1: App Update Publisher
+        upd = _card(parent, padx=18, pady=16)
+        upd.pack(fill=tk.X, pady=(0, 12))
+
+        tk.Label(upd, text="应用版本发布", font=(FONT_UI, 11, "bold"), bg=CARD, fg=FG).pack(anchor="w")
+        tk.Label(
+            upd,
+            text="直接写入 /api/v1/app/update（仅约 200 字节 JSON，无需访问 GitHub）。APK 安装包请放 Cloudreve 等外链直链，避免消耗 20GB 月流量。",
+            font=(FONT_UI, 8),
+            bg=CARD,
+            fg=MUTED_FG,
+        ).pack(anchor="w", pady=(2, 12))
+
+        grid = tk.Frame(upd, bg=CARD)
+        grid.pack(fill=tk.X)
+        grid.columnconfigure(1, weight=1)
+
+        tk.Label(grid, text="最新版本号", font=(FONT_UI, 9), bg=CARD, fg=FG, width=11, anchor="w").grid(row=0, column=0, pady=4, sticky="w")
+        row_ver = tk.Frame(grid, bg=CARD)
+        row_ver.grid(row=0, column=1, pady=4, sticky="ew")
+        self.ent_upd_ver = _entry(row_ver, width=14)
+        self.ent_upd_ver.pack(side=tk.LEFT, ipady=4)
+
+        tk.Label(row_ver, text="APK 外链直链", font=(FONT_UI, 9), bg=CARD, fg=FG).pack(side=tk.LEFT, padx=(18, 8))
+        self.ent_upd_url = _entry(row_ver, width=40)
+        self.ent_upd_url.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=4)
+
+        tk.Label(grid, text="更新说明", font=(FONT_UI, 9), bg=CARD, fg=FG, width=11, anchor="w").grid(row=1, column=0, pady=(8, 4), sticky="nw")
+        self.txt_upd_notes = tk.Text(
+            grid,
+            height=4,
+            font=(FONT_UI, 9),
+            bg=CARD,
+            fg=FG,
+            insertbackground=FG,
+            relief=tk.FLAT,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            highlightcolor=FG,
+            padx=8,
+            pady=6,
+        )
+        self.txt_upd_notes.grid(row=1, column=1, pady=(8, 4), sticky="ew")
+
+        upd_foot = tk.Frame(upd, bg=CARD)
+        upd_foot.pack(fill=tk.X, pady=(10, 0))
+        self.var_upd_force = tk.BooleanVar(value=False)
+        tk.Checkbutton(
+            upd_foot,
+            text="强制更新",
+            variable=self.var_upd_force,
+            bg=CARD,
+            fg=FG,
+            activebackground=CARD,
+            selectcolor=CARD,
+            font=(FONT_UI, 9),
+        ).pack(side=tk.LEFT)
+        ShadcnButton(upd_foot, "保存并发布版本", self.save_app_update, variant="primary", padx=16, pady=6).pack(side=tk.RIGHT)
+
+        # Bottom split: Ops + Health JSON
+        bottom = tk.Frame(parent, bg=BG)
+        bottom.pack(fill=tk.BOTH, expand=True)
+        bottom.columnconfigure(0, weight=1, uniform="bot")
+        bottom.columnconfigure(1, weight=1, uniform="bot")
+        bottom.rowconfigure(0, weight=1)
+
+        # Card 2: Quick Ops
+        ops = _card(bottom, padx=18, pady=16)
+        ops.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+
+        tk.Label(ops, text="快捷运维", font=(FONT_UI, 11, "bold"), bg=CARD, fg=FG).pack(anchor="w")
+        tk.Label(ops, text="注册管控、SQLite 热备份与 SMTP 发信测试", font=(FONT_UI, 8), bg=CARD, fg=MUTED_FG).pack(anchor="w", pady=(2, 12))
+
+        btn_row = tk.Frame(ops, bg=CARD)
+        btn_row.pack(fill=tk.X, pady=(0, 14))
+        self.btn_toggle_reg = ShadcnButton(btn_row, "暂停新用户注册", self.toggle_registration, variant="outline")
+        self.btn_toggle_reg.pack(side=tk.LEFT, padx=(0, 8))
+        ShadcnButton(btn_row, "立即热备份数据库", self.trigger_backup, variant="secondary").pack(side=tk.LEFT)
+
+        tk.Frame(ops, bg=BORDER, height=1).pack(fill=tk.X, pady=(0, 12))
+
+        tk.Label(ops, text="SMTP 发信连通性测试", font=(FONT_UI, 9, "bold"), bg=CARD, fg=FG).pack(anchor="w", pady=(0, 6))
+        mail_row = tk.Frame(ops, bg=CARD)
+        mail_row.pack(fill=tk.X)
+        self.ent_test_email = _entry(mail_row, width=24)
+        self.ent_test_email.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=5, padx=(0, 8))
+        ShadcnButton(mail_row, "发送测试邮件", self.send_test_email, variant="outline").pack(side=tk.RIGHT)
+
+        # Card 3: Health JSON Preview
+        hcard = _card(bottom, padx=18, pady=16)
+        hcard.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+
+        tk.Label(hcard, text="检测接口 JSON 预览", font=(FONT_UI, 11, "bold"), bg=CARD, fg=FG).pack(anchor="w")
+        tk.Label(hcard, text="GET /api/v1/health（客户端与监控仅访问精简 JSON）", font=(FONT_UI, 8), bg=CARD, fg=MUTED_FG).pack(anchor="w", pady=(2, 10))
+
+        self.txt_health = tk.Text(
+            hcard,
+            font=(FONT_MONO, 9),
+            bg=BG,
+            fg=FG,
+            relief=tk.FLAT,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            padx=10,
+            pady=8,
+            state=tk.DISABLED,
+        )
+        self.txt_health.pack(fill=tk.BOTH, expand=True)
+
+    def _build_users_tab(self, parent: tk.Frame) -> None:
+        card = _card(parent, padx=18, pady=16)
+        card.pack(fill=tk.BOTH, expand=True)
+
+        bar = tk.Frame(card, bg=CARD)
+        bar.pack(fill=tk.X, pady=(0, 12))
+
+        left = tk.Frame(bar, bg=CARD)
+        left.pack(side=tk.LEFT)
+        tk.Label(left, text="用户列表", font=(FONT_UI, 11, "bold"), bg=CARD, fg=FG).pack(anchor="w")
+        tk.Label(left, text="仅显示账户元数据，所有账本内容全程 AES-256-GCM 加密不可解密", font=(FONT_UI, 8), bg=CARD, fg=MUTED_FG).pack(anchor="w")
+
+        right = tk.Frame(bar, bg=CARD)
+        right.pack(side=tk.RIGHT)
+        ShadcnButton(right, "刷新", self._refresh_users, variant="outline", padx=11, pady=5).pack(side=tk.LEFT, padx=(0, 6))
+        ShadcnButton(right, "冻结 / 解冻", self.toggle_selected_user, variant="secondary", padx=11, pady=5).pack(side=tk.LEFT, padx=(0, 6))
+        ShadcnButton(right, "删除账号", self.delete_selected_user, variant="destructive", padx=11, pady=5).pack(side=tk.LEFT)
+
+        table_wrap = tk.Frame(card, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
+        table_wrap.pack(fill=tk.BOTH, expand=True)
+
+        cols = ("id", "email", "nickname", "status", "snaps", "device", "sync_at", "bytes")
+        self.tree = ttk.Treeview(table_wrap, columns=cols, show="headings", style="Shadcn.Treeview")
+        for key, text, width, anchor in [
+            ("id", "ID", 52, "center"),
+            ("email", "邮箱", 210, "w"),
+            ("nickname", "昵称", 105, "w"),
+            ("status", "状态", 72, "center"),
+            ("snaps", "快照 / 最新版", 115, "center"),
+            ("device", "最近设备", 108, "w"),
+            ("sync_at", "最近同步", 148, "center"),
+            ("bytes", "密文占用", 88, "e"),
+        ]:
+            self.tree.heading(key, text=text)
+            self.tree.column(key, width=width, anchor=anchor)
+        self.tree.pack(fill=tk.BOTH, expand=True)
+
+    def _build_logs_tab(self, parent: tk.Frame) -> None:
+        card = _card(parent, padx=18, pady=16)
+        card.pack(fill=tk.BOTH, expand=True)
+
+        bar = tk.Frame(card, bg=CARD)
+        bar.pack(fill=tk.X, pady=(0, 10))
+        tk.Label(bar, text="实时运行日志（sync_server.log）", font=(FONT_UI, 11, "bold"), bg=CARD, fg=FG).pack(side=tk.LEFT)
+
+        right = tk.Frame(bar, bg=CARD)
+        right.pack(side=tk.RIGHT)
+        self.var_auto_log = tk.BooleanVar(value=True)
+        tk.Checkbutton(
+            right,
+            text="自动刷新",
+            variable=self.var_auto_log,
+            bg=CARD,
+            fg=MUTED_FG,
+            activebackground=CARD,
+            selectcolor=CARD,
+            font=(FONT_UI, 9),
+        ).pack(side=tk.LEFT, padx=(0, 10))
+        ShadcnButton(right, "打开日志目录", self.open_logs_dir, variant="outline", padx=11, pady=5).pack(side=tk.LEFT, padx=(0, 6))
+        ShadcnButton(right, "刷新", self._refresh_logs, variant="secondary", padx=11, pady=5).pack(side=tk.LEFT)
+
+        self.txt_logs = scrolledtext.ScrolledText(
+            card,
+            font=(FONT_MONO, 9),
+            bg="#09090B",
+            fg="#E4E4E7",
+            insertbackground="#E4E4E7",
+            relief=tk.FLAT,
+            padx=12,
+            pady=10,
+        )
+        self.txt_logs.pack(fill=tk.BOTH, expand=True)
+
+    # --- Process Control ---
+
+    def _venv_python(self) -> str:
+        candidate = BASE_DIR / ".venv" / "Scripts" / "python.exe"
+        return str(candidate) if candidate.exists() else sys.executable
+
+    def start_server(self) -> None:
+        if self._check_http_health(timeout=0.8) is not None:
+            messagebox.showinfo("提示", f"端口 {self.settings.port} 已有服务端在运行中。")
+            return
+        if self.proc is not None and self.proc.poll() is None:
+            return
+        self.settings = sync_app.Settings()
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            self.proc = subprocess.Popen(
+                [self._venv_python(), str(BASE_DIR / "app.py")],
+                cwd=str(BASE_DIR),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+            self.status_badge.configure(text="● 启动中...", bg=WARN_BG, fg=WARN, highlightbackground=WARN_BORDER)
+        except Exception as exc:
+            messagebox.showerror("启动失败", f"无法启动服务端进程：{exc}")
+
+    def stop_server(self) -> None:
+        if self.proc is not None and self.proc.poll() is None:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=4)
+            except Exception:
+                self.proc.kill()
+            self.proc = None
+        if os.name == "nt":
+            ps_cmd = (
+                f"Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+                f"Where-Object {{ $_.CommandLine -like '*{BASE_DIR}*app.py*' }} | "
+                f"ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+            )
+            subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_cmd],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                check=False,
+            )
+        self.status_badge.configure(text="● 已停止", bg=MUTED_BG, fg=MUTED_FG, highlightbackground=BORDER)
+        self.after(600, self._refresh_status)
+
+    def restart_server(self) -> None:
+        self.stop_server()
+        self.after(1400, self.start_server)
+
+    # --- Status & Health ---
+
+    def _check_http_health(self, timeout: float = 1.2) -> dict | None:
+        url = f"http://127.0.0.1:{self.settings.port}/api/v1/health"
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as resp:
+                if resp.status == 200:
+                    return json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            return None
+        return None
+
+    def _refresh_status(self) -> None:
+        try:
+            with sync_app.get_db() as db:
+                u_cnt = int(db.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"])
+                s_cnt = int(db.execute("SELECT COUNT(*) AS c FROM ledger_snapshots").fetchone()["c"])
+            self.var_users.set(str(u_cnt))
+            self.var_snaps.set(str(s_cnt))
+            self.var_dbsize.set(_fmt_bytes(sync_app._db_total_bytes()))
+        except Exception:
+            pass
+
+        def _probe() -> None:
+            data = self._check_http_health()
+            if not self._closing:
+                self.after(0, lambda: self._apply_health(data))
+
+        threading.Thread(target=_probe, daemon=True).start()
+
+    def _apply_health(self, data: dict | None) -> None:
+        self.sub_label.configure(
+            text=f"监听 {self.settings.host}:{self.settings.port} · 纯 JSON 接口（无 Web 后台）· GZip 已启用"
+        )
+        self.txt_health.configure(state=tk.NORMAL)
+        self.txt_health.delete("1.0", tk.END)
+        if data and data.get("ok"):
+            self.status_badge.configure(text="● 运行中", bg=OK_BG, fg=OK_FG, highlightbackground=OK_BORDER)
+            up_s = int(data.get("uptime_seconds", 0))
+            reg = "开放注册" if data.get("allow_registration") else "暂停注册"
+            self.var_uptime.set(f"{sync_app._format_uptime(up_s)} · {reg}")
+            self.btn_toggle_reg.set_text("暂停新用户注册" if data.get("allow_registration") else "恢复开放注册")
+            self.btn_start.set_disabled(True)
+            self.btn_stop.set_disabled(False)
+            self.txt_health.insert(tk.END, json.dumps(data, ensure_ascii=False, indent=2))
+        else:
+            if self.proc is not None and self.proc.poll() is None:
+                self.status_badge.configure(text="● 启动中...", bg=WARN_BG, fg=WARN, highlightbackground=WARN_BORDER)
+            else:
+                self.status_badge.configure(text="● 已停止", bg=MUTED_BG, fg=MUTED_FG, highlightbackground=BORDER)
+            reg = "开放注册" if self.settings.allow_registration else "暂停注册"
+            self.var_uptime.set(f"未运行 · {reg}")
+            self.btn_toggle_reg.set_text("暂停新用户注册" if self.settings.allow_registration else "恢复开放注册")
+            self.btn_start.set_disabled(False)
+            self.btn_stop.set_disabled(True)
+            self.txt_health.insert(tk.END, json.dumps({"ok": False, "status": "stopped"}, ensure_ascii=False, indent=2))
+        self.txt_health.configure(state=tk.DISABLED)
+
+    def _poll_tick(self) -> None:
+        if self._closing:
+            return
+        self._refresh_status()
+        if self.var_auto_log.get():
+            self._refresh_logs()
+        self.after(2500, self._poll_tick)
+
+    def _refresh_all(self) -> None:
+        self._refresh_status()
+        self._refresh_users()
+        self._refresh_logs()
+        self._load_app_update_fields()
+
+    # --- App Update Publisher ---
+
+    def _load_app_update_fields(self) -> None:
+        try:
+            d = sync_app._get_app_update_dict()
+            self.ent_upd_ver.delete(0, tk.END)
+            self.ent_upd_ver.insert(0, d.get("version", sync_app.APP_VERSION))
+            self.ent_upd_url.delete(0, tk.END)
+            self.ent_upd_url.insert(0, d.get("download_url", ""))
+            self.txt_upd_notes.delete("1.0", tk.END)
+            self.txt_upd_notes.insert("1.0", d.get("notes", ""))
+            self.var_upd_force.set(bool(d.get("force_update", False)))
+        except Exception:
+            pass
+
+    def save_app_update(self) -> None:
+        version = self.ent_upd_ver.get().strip().lstrip("vV")
+        if not re.match(r"^\d+\.\d+\.\d+$", version):
+            messagebox.showwarning("版本号无效", "请输入 x.y.z 格式的版本号（例如 1.1.1）。")
+            return
+        download_url = self.ent_upd_url.get().strip()
+        if download_url:
+            if not (download_url.startswith("https://") or download_url.startswith("http://")):
+                messagebox.showwarning("下载地址无效", "APK 下载地址需以 https:// 开头（建议放 Cloudreve 网盘）。")
+                return
+            if not download_url.lower().split("?")[0].endswith(".apk"):
+                messagebox.showwarning("下载地址无效", "下载地址需指向 .apk 文件直链。")
+                return
+        notes = self.txt_upd_notes.get("1.0", tk.END).strip()
+        force = 1 if self.var_upd_force.get() else 0
+        now = int(time.time())
+        with sync_app.get_db() as db:
+            db.execute(
+                """
+                INSERT INTO app_update_config (id, version, download_url, notes, force_update, updated_at)
+                VALUES (1, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    version = excluded.version,
+                    download_url = excluded.download_url,
+                    notes = excluded.notes,
+                    force_update = excluded.force_update,
+                    updated_at = excluded.updated_at
+                """,
+                (version, download_url, notes, force, now),
+            )
+        sync_app.logger.info("GUI published app update v%s -> %s", version, download_url or "(empty)")
+        messagebox.showinfo("发布成功", f"国内直连更新源已更新为 v{version}。\n客户端检查 /api/v1/app/update 时立即生效！")
+
+    # --- Operations ---
+
+    def toggle_registration(self) -> None:
+        next_allow = not self.settings.allow_registration
+        self.settings.set_allow_registration(next_allow)
+        sync_app.logger.info("GUI toggled allow_registration=%s", next_allow)
+        self._refresh_status()
+        messagebox.showinfo("提示", "已切换注册状态。若服务正在运行，请点右上角「重启」使其立即生效。")
+
+    def trigger_backup(self) -> None:
+        try:
+            dest = sync_app.perform_sqlite_hot_backup()
+            messagebox.showinfo("热备份成功", f"已生成备份：\n{dest.name}\n大小：{_fmt_bytes(dest.stat().st_size)}")
+            self._refresh_logs()
+        except Exception as exc:
+            messagebox.showerror("热备份失败", str(exc))
+
+    def send_test_email(self) -> None:
+        to_email = self.ent_test_email.get().strip().lower()
+        if not to_email or not sync_app.EMAIL_RE.match(to_email):
+            messagebox.showwarning("提示", "请输入有效的收件邮箱地址。")
+            return
+        self.settings = sync_app.Settings()
+        if not self.settings.smtp_host:
+            messagebox.showwarning("未配置 SMTP", "请先点击「打开 .env」填写 SMTP_HOST / SMTP_USER / SMTP_PASS。")
+            return
+
+        def _send() -> None:
+            try:
+                from email.message import EmailMessage
+
+                from_header, envelope_from = sync_app._build_from_header()
+                msg = EmailMessage()
+                msg["Subject"] = "【FreeMyFinance】SMTP 发信连通性测试成功"
+                msg["From"] = from_header
+                msg["To"] = to_email
+                msg.set_content("恭喜！FreeMyFinance 云同步服务端 SMTP 邮箱配置已连通。")
+                sync_app._deliver_email_message(msg, envelope_from, to_email)
+                self.after(0, lambda: messagebox.showinfo("发送成功", f"测试邮件已发往 {to_email}，请查收！"))
+            except Exception as exc:
+                self.after(0, lambda: messagebox.showerror("发送失败", str(exc)))
+
+        threading.Thread(target=_send, daemon=True).start()
+
+    def open_env_file(self) -> None:
+        env_file = BASE_DIR / ".env"
+        if not env_file.exists():
+            example = BASE_DIR / ".env.example"
+            if example.exists():
+                env_file.write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
+        if os.name == "nt":
+            os.startfile(str(env_file))
+
+    def open_data_dir(self) -> None:
+        if os.name == "nt":
+            os.startfile(str(self.settings.data_dir))
+
+    def open_logs_dir(self) -> None:
+        if os.name == "nt":
+            os.startfile(str(self.settings.log_dir))
+
+    # --- Users ---
+
+    def _refresh_users(self) -> None:
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        try:
+            with sync_app.get_db() as db:
+                rows = db.execute(
+                    """
+                    SELECT
+                        u.id, u.email, u.nickname, u.is_disabled, u.last_sync_at,
+                        COUNT(s.id) AS snapshot_count,
+                        COALESCE(MAX(s.revision), 0) AS latest_revision,
+                        COALESCE(
+                            SUM(LENGTH(s.encrypted_payload) + COALESCE(LENGTH(s.encrypted_rules), 0) + COALESCE(LENGTH(s.encrypted_settings), 0)),
+                            0
+                        ) AS encrypted_bytes,
+                        (SELECT s2.device_name FROM ledger_snapshots s2 WHERE s2.user_id = u.id ORDER BY s2.revision DESC LIMIT 1) AS latest_device,
+                        (SELECT s2.created_at FROM ledger_snapshots s2 WHERE s2.user_id = u.id ORDER BY s2.revision DESC LIMIT 1) AS latest_snap_at
+                    FROM users u
+                    LEFT JOIN ledger_snapshots s ON s.user_id = u.id
+                    GROUP BY u.id
+                    ORDER BY u.id DESC
+                    """
+                ).fetchall()
+            for r in rows:
+                nick = (r["nickname"] or "").strip() or r["email"].split("@")[0]
+                st = "已冻结" if r["is_disabled"] else "正常"
+                snaps = f"{r['snapshot_count']} 份 / rev {r['latest_revision']}"
+                ts = int(r["latest_snap_at"] or r["last_sync_at"] or 0) or None
+                self.tree.insert(
+                    "",
+                    tk.END,
+                    values=(
+                        r["id"],
+                        r["email"],
+                        nick,
+                        st,
+                        snaps,
+                        r["latest_device"] or "-",
+                        _fmt_ts(ts),
+                        _fmt_bytes(int(r["encrypted_bytes"])),
+                    ),
+                )
+        except Exception:
+            pass
+
+    def toggle_selected_user(self) -> None:
+        sel = self.tree.selection()
+        if not sel:
+            return
+        vals = self.tree.item(sel[0], "values")
+        uid = int(vals[0])
+        is_disabled = vals[3] == "已冻结"
+        with sync_app.get_db() as db:
+            row = db.execute("SELECT token_version FROM users WHERE id = ?", (uid,)).fetchone()
+            if not row:
+                return
+            next_disabled = 0 if is_disabled else 1
+            next_tv = int(row["token_version"]) + (1 if next_disabled else 0)
+            db.execute("UPDATE users SET is_disabled = ?, token_version = ? WHERE id = ?", (next_disabled, next_tv, uid))
+        self._refresh_users()
+
+    def delete_selected_user(self) -> None:
+        sel = self.tree.selection()
+        if not sel:
+            return
+        vals = self.tree.item(sel[0], "values")
+        uid, email = int(vals[0]), vals[1]
+        if not messagebox.askyesno("确认删除", f"确定永久删除账号 {email} 及其全部云端加密快照吗？"):
+            return
+        with sync_app.get_db() as db:
+            db.execute("DELETE FROM users WHERE id = ?", (uid,))
+            db.execute("DELETE FROM email_codes WHERE email = ?", (email,))
+        self._refresh_users()
+        self._refresh_status()
+
+    # --- Logs ---
+
+    def _refresh_logs(self) -> None:
+        if not self.settings.log_file.exists():
+            return
+        try:
+            lines = self.settings.log_file.read_text(encoding="utf-8", errors="replace").splitlines()[-160:]
+            text = "\n".join(lines)
+            if text != self._last_log_text:
+                self._last_log_text = text
+                self.txt_logs.delete("1.0", tk.END)
+                self.txt_logs.insert(tk.END, text)
+                self.txt_logs.see(tk.END)
+        except Exception:
+            pass
+
+    def _on_close(self) -> None:
+        self._closing = True
+        if self.proc is not None and self.proc.poll() is None:
+            leave = messagebox.askyesno(
+                "关闭控制面板",
+                "云同步服务端正在后台运行。\n\n选择「是」：关闭界面但保持服务端继续在后台运行\n选择「否」：同时停止服务端并退出",
+            )
+            if not leave:
+                try:
+                    self.proc.terminate()
+                except Exception:
+                    pass
+        self.destroy()
+
+
+if __name__ == "__main__":
+    app_gui = ServerGuiApp()
+    app_gui.mainloop()

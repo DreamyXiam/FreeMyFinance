@@ -1,0 +1,46 @@
+# =====================================================================
+# 公网中转机（frps + Nginx / 宝塔反代 HTTPS）参考配置
+# =====================================================================
+#
+# 一、公网机 frps.toml 关键配置：
+# ---------------------------------------------------------------------
+# bindPort = 7000
+# vhostHTTPPort = 8080
+# auth.method = "token"
+# auth.token = "你的高强度frp通讯密钥"
+#
+#
+# 二、公网机 Nginx / 宝塔面板「反向代理」配置（监听 443 HTTPS -> 127.0.0.1:8080）：
+# ---------------------------------------------------------------------
+# 重要提示：
+# 1. 务必传递 X-Forwarded-For / X-Real-IP 请求头，否则内网后端看到的所有请求 IP 都是 127.0.0.1，
+#    会导致多用户共用同一个防爆破限流桶！
+# 2. client_max_body_size 建议设为 16m，以容纳长期记账的大账本快照上传。
+
+server {
+    listen 80;
+    server_name sync.sitmc.club;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name sync.sitmc.club;
+
+    ssl_certificate     /www/server/panel/vhost/cert/sync.sitmc.club/fullchain.pem;
+    ssl_certificate_key /www/server/panel/vhost/cert/sync.sitmc.club/privkey.pem;
+
+    client_max_body_size 16m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 15s;
+        proxy_read_timeout 60s;
+        proxy_send_timeout 60s;
+    }
+}

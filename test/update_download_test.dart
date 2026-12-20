@@ -1,5 +1,7 @@
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:free_my_finance/update_checker.dart';
 import 'package:free_my_finance/update_download.dart';
 
 void main() {
@@ -53,5 +55,25 @@ void main() {
       throwsFormatException,
     );
     expect(calls, isEmpty);
+  });
+
+  testWidgets('UpdatePrompt renders Markdown release notes cleanly', (
+    tester,
+  ) async {
+    const update = AvailableUpdate(
+      '1.1.2',
+      'https://cloud.sitmc.club/f/demo/app.apk',
+      '## 新增功能\n- 支持 **云同步** 与 `GZip`\n1. 优化体验',
+    );
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: UpdatePrompt(update: update))),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('新增功能', findRichText: true), findsOneWidget);
+    expect(find.textContaining('支持 云同步', findRichText: true), findsOneWidget);
+    expect(find.textContaining('GZip', findRichText: true), findsOneWidget);
+    expect(find.textContaining('##'), findsNothing);
+    expect(find.textContaining('**'), findsNothing);
   });
 }
