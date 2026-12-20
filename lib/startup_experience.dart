@@ -66,8 +66,10 @@ class StartupExperienceStore {
 
     final isFreshInstall =
         lastSeen == null && !hasSeenAuth && !hasExistingLedgerData;
+    final isLegacyUpgrade = lastSeen == null && hasExistingLedgerData;
     final isUpgraded =
-        lastSeen != null && compareVersions(currentVersion, lastSeen) > 0;
+        isLegacyUpgrade ||
+        (lastSeen != null && compareVersions(currentVersion, lastSeen) > 0);
 
     if (lastSeen == null || isUpgraded) {
       await prefs.setString(prefLastSeenVersion, currentVersion);
@@ -76,9 +78,13 @@ class StartupExperienceStore {
     return StartupPlan(
       shouldCelebrateUpgrade: isUpgraded,
       fromVersion: lastSeen ?? '',
-      shouldOpenRegister: isFreshInstall && !isCloudConnected,
+      shouldOpenRegister:
+          (isFreshInstall || isLegacyUpgrade) &&
+          !hasSeenAuth &&
+          !isCloudConnected,
       shouldShowOnboarding:
-          !neverShowOnboarding && (isFreshInstall || pendingOnboarding),
+          !neverShowOnboarding &&
+          (isFreshInstall || isLegacyUpgrade || pendingOnboarding),
     );
   }
 

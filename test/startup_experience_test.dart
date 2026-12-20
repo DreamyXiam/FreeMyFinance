@@ -55,6 +55,18 @@ void main() {
     expect(upgradePlan.shouldCelebrateUpgrade, isTrue);
     expect(upgradePlan.fromVersion, '1.1.0');
     expect(upgradePlan.shouldOpenRegister, isFalse);
+
+    // Legacy upgrade from v1.0.4 (no last_seen_app_version_v1, existing data)
+    SharedPreferences.setMockInitialValues({});
+    final legacyUpgradePlan = await store.evaluate(
+      isCloudConnected: false,
+      hasExistingLedgerData: true,
+      currentVersion: '1.1.0',
+    );
+    expect(legacyUpgradePlan.shouldCelebrateUpgrade, isTrue);
+    expect(legacyUpgradePlan.fromVersion, '');
+    expect(legacyUpgradePlan.shouldShowOnboarding, isTrue);
+    expect(legacyUpgradePlan.shouldOpenRegister, isTrue);
   });
 
   testWidgets('OnboardingGuideDialog returns later and never actions properly', (

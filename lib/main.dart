@@ -384,7 +384,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
 
     final shouldCelebrate = plan.shouldCelebrateUpgrade || previewUpgrade;
-    final fromVer = plan.fromVersion.isNotEmpty ? plan.fromVersion : '1.0.5';
+    final fromVer = plan.fromVersion.isNotEmpty
+        ? plan.fromVersion
+        : (previewUpgrade ? '1.0.4' : '');
     if (shouldCelebrate && mounted) {
       await showUpgradeCelebration(
         context,

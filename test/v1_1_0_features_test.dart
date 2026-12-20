@@ -263,7 +263,11 @@ void main() {
   testWidgets('merged Overview+Bills, Bento Reports, and top-right three-dots 我的 work seamlessly', (
     tester,
   ) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'last_seen_app_version_v1': '1.1.0',
+      'has_seen_initial_auth_v1': true,
+      'onboarding_never_show_v1': true,
+    });
     final ledger = await Ledger.load();
     await ledger.addAccount(Account(id: 'a1', name: '生活费卡', openingCents: 200000));
     await ledger.addEntry(
