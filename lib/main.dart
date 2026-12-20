@@ -39,6 +39,7 @@ import 'demo_mode.dart';
 import 'launcher_icon_switcher.dart';
 import 'my_page.dart';
 import 'theme_controller.dart';
+import 'user_avatar.dart';
 
 const navy = beInk, teal = beBlue, canvas = beBackground, ink = beInk;
 String currencySymbol(String code) => switch (code) {
@@ -1203,51 +1204,60 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return Scaffold(
       appBar: AppBar(
         backgroundColor: BeColors.of(context).background,
-        title: Row(
-          children: [
-            Container(
-              width: 32,
-              height: 32,
-              decoration: BoxDecoration(
-                color: beMikuTeal,
-                borderRadius: BorderRadius.circular(11),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: Image.asset(activeIconAsset, fit: BoxFit.cover),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'FreeMyFinance',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: BeColors.of(context).ink,
-                      fontWeight: FontWeight.w800,
-                      fontSize: 16,
-                      letterSpacing: -.5,
-                    ),
+        title: AnimatedBuilder(
+          animation: _cloudSync,
+          builder: (context, _) {
+            final userName = _cloudSync.isConnected
+                ? _cloudSync.displayIdentity.trim()
+                : _cloudSync.nickname.trim();
+            final subtitle = _isDemoMode
+                ? '演示模式 · 不影响真实数据'
+                : (userName.isNotEmpty ? '$userName的财务' : '我的财务');
+            return Row(
+              children: [
+                UserAvatarView(
+                  avatarValue: _cloudSync.avatar,
+                  fallbackAssetPath: activeIconAsset,
+                  size: 32,
+                  borderRadius: 11,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'FreeMyFinance',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: BeColors.of(context).ink,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 16,
+                          letterSpacing: -.5,
+                        ),
+                      ),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: _isDemoMode
+                              ? BeColors.of(context).accent
+                              : BeColors.of(context).muted,
+                          fontSize: 10,
+                          fontWeight: _isDemoMode
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                        ),
+                      ),
+                    ],
                   ),
-                  Text(
-                    _isDemoMode ? '演示模式 · 不影响真实数据' : '我的财务',
-                    style: TextStyle(
-                      color: _isDemoMode
-                          ? BeColors.of(context).accent
-                          : BeColors.of(context).muted,
-                      fontSize: 10,
-                      fontWeight: _isDemoMode
-                          ? FontWeight.w700
-                          : FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
+                ),
+              ],
+            );
+          },
         ),
         actions: [
           if (_isDemoMode)
