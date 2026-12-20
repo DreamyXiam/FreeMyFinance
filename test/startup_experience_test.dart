@@ -128,7 +128,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('已升级至 v1.1.0（原 v1.0.5）'), findsOneWidget);
 
-    await tester.pump(const Duration(milliseconds: 4000));
+    await tester.pump(const Duration(milliseconds: 6200));
     expect(find.text('已升级至 v1.1.0（原 v1.0.5）'), findsNothing);
   });
 }

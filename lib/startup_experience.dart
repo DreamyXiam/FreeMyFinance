@@ -214,53 +214,57 @@ class _UpgradeCelebrationOverlayState extends State<_UpgradeCelebrationOverlay>
     super.initState();
     final rng = math.Random(20261220);
 
-    // Build 5 radial firework bursts across the upper half of the screen.
+    // Build 7 staggered radial firework bursts across the full 6s celebration.
     _sparks = <_FireworkSpark>[];
     final burstCenters = [
-      (0.22, 0.30, 0.08),
-      (0.78, 0.28, 0.16),
-      (0.50, 0.24, 0.26),
-      (0.32, 0.42, 0.40),
-      (0.68, 0.38, 0.48),
+      (0.22, 0.30, 0.05),
+      (0.78, 0.27, 0.16),
+      (0.50, 0.22, 0.28),
+      (0.28, 0.40, 0.42),
+      (0.72, 0.38, 0.56),
+      (0.45, 0.30, 0.66),
+      (0.62, 0.25, 0.74),
     ];
     for (final (bx, by, delay) in burstCenters) {
       final baseColor = _palette[rng.nextInt(_palette.length)];
-      for (var i = 0; i < 24; i++) {
-        final angle = (math.pi * 2 * i) / 24 + rng.nextDouble() * 0.18;
-        final speed = 75 + rng.nextDouble() * 145;
+      for (var i = 0; i < 28; i++) {
+        final angle = (math.pi * 2 * i) / 28 + rng.nextDouble() * 0.16;
+        final speed = 70 + rng.nextDouble() * 140;
         _sparks.add(
           _FireworkSpark(
             originX: bx,
             originY: by,
             vx: math.cos(angle) * speed,
-            vy: math.sin(angle) * speed - 40,
-            radius: 2.5 + rng.nextDouble() * 2.8,
+            vy: math.sin(angle) * speed - 48,
+            radius: 3.0 + rng.nextDouble() * 3.0,
             color: i.isEven ? baseColor : _palette[rng.nextInt(_palette.length)],
-            delay: delay + rng.nextDouble() * 0.05,
-            life: 0.42 + rng.nextDouble() * 0.2,
+            delay: delay + rng.nextDouble() * 0.04,
+            life: 0.30 + rng.nextDouble() * 0.16,
           ),
         );
       }
     }
 
-    // Build parabolic smiley emoji particles launching up from the bottom edge.
-    _emojis = List.generate(22, (i) {
-      final spread = (i % 11) / 10;
+    // Build 2 staggered waves of parabolic smiley emoji particles rising slowly
+    // from the bottom, lingering near the apex, and drifting gracefully down.
+    _emojis = List.generate(30, (i) {
+      final isSecondWave = i >= 15;
+      final spread = (i % 15) / 14;
       return _EmojiParticle(
         emoji: _smileys[rng.nextInt(_smileys.length)],
-        startXFraction: 0.08 + spread * 0.84 + (rng.nextDouble() - 0.5) * 0.06,
-        vx: (rng.nextDouble() - 0.5) * 140,
-        vy: -(620 + rng.nextDouble() * 260),
-        gravity: 960 + rng.nextDouble() * 180,
-        size: 26 + rng.nextDouble() * 14,
-        delay: rng.nextDouble() * 0.28,
-        spin: (rng.nextDouble() - 0.5) * 2.6,
+        startXFraction: 0.07 + spread * 0.86 + (rng.nextDouble() - 0.5) * 0.05,
+        vx: (rng.nextDouble() - 0.5) * 95,
+        vy: -(640 + rng.nextDouble() * 190),
+        gravity: 470 + rng.nextDouble() * 100,
+        size: 28 + rng.nextDouble() * 14,
+        delay: (isSecondWave ? 0.34 : 0.0) + rng.nextDouble() * 0.18,
+        spin: (rng.nextDouble() - 0.5) * 1.8,
       );
     });
 
     _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 3800),
+      duration: const Duration(milliseconds: 6000),
     )..addStatusListener((status) {
         if (status == AnimationStatus.completed) {
           widget.onDone();
@@ -285,13 +289,13 @@ class _UpgradeCelebrationOverlayState extends State<_UpgradeCelebrationOverlay>
       animation: _ctrl,
       builder: (context, _) {
         final t = _ctrl.value;
-        final bannerOpacity = t < 0.12
-            ? (t / 0.12)
-            : t > 0.84
-            ? ((1 - t) / 0.16).clamp(0.0, 1.0)
+        final bannerOpacity = t < 0.08
+            ? (t / 0.08)
+            : t > 0.88
+            ? ((1 - t) / 0.12).clamp(0.0, 1.0)
             : 1.0;
-        final bannerOffset = t < 0.15
-            ? (1 - Curves.easeOutBack.transform((t / 0.15).clamp(0.0, 1.0))) *
+        final bannerOffset = t < 0.10
+            ? (1 - Curves.easeOutBack.transform((t / 0.10).clamp(0.0, 1.0))) *
                 -28
             : 0.0;
         return Stack(
@@ -384,12 +388,12 @@ class _UpgradeCelebrationOverlayState extends State<_UpgradeCelebrationOverlay>
   Widget _buildEmojiParticle(_EmojiParticle e, double t, double w, double h) {
     final local = t - e.delay;
     if (local <= 0) return const SizedBox.shrink();
-    final sec = local * 2.15;
-    final x = w * e.startXFraction + e.vx * sec;
-    final y = h + 28 + e.vy * sec + 0.5 * e.gravity * sec * sec;
-    if (y > h + 80 || y < -80) return const SizedBox.shrink();
-    final opacity = local > 0.55
-        ? (1 - (local - 0.55) / 0.35).clamp(0.0, 1.0)
+    final sec = local * 5.2;
+    final x = w * e.startXFraction + e.vx * sec * 0.45;
+    final y = h + 32 + e.vy * sec + 0.5 * e.gravity * sec * sec;
+    if (y > h + 90 || y < -90) return const SizedBox.shrink();
+    final opacity = local > 0.36
+        ? (1 - (local - 0.36) / 0.22).clamp(0.0, 1.0)
         : 1.0;
     return Positioned(
       left: x - e.size / 2,
@@ -397,7 +401,7 @@ class _UpgradeCelebrationOverlayState extends State<_UpgradeCelebrationOverlay>
       child: Opacity(
         opacity: opacity,
         child: Transform.rotate(
-          angle: e.spin * sec,
+          angle: e.spin * sec * 0.5,
           child: Text(e.emoji, style: TextStyle(fontSize: e.size)),
         ),
       ),
