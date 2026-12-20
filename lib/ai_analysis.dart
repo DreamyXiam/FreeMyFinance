@@ -1,10 +1,51 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'ai_usage.dart';
 import 'cloud_sync.dart';
 import 'reports.dart';
+
+const aiIgnoredCategoriesPrefKey = 'ai_ignored_categories_v1';
+const aiMonthlyAutoAnalysisEnabledKey = 'ai_monthly_auto_analysis_enabled_v1';
+const aiMonthlyAutoAnalysisLastYmKey = 'ai_monthly_auto_analysis_last_ym_v1';
+
+String yearMonthKey(DateTime dt) =>
+    '${dt.year}-${dt.month.toString().padLeft(2, '0')}';
+
+/// Returns true when the monthly auto-analysis is enabled, has not yet run
+/// for [now]'s month, and today is on or after the 30th (or last day of Feb).
+bool shouldRunMonthlyAutoAnalysis({
+  required DateTime now,
+  required bool enabled,
+  required String? lastRunYm,
+}) {
+  if (!enabled) return false;
+  final ym = yearMonthKey(now);
+  if (lastRunYm == ym) return false;
+  final lastDayOfMonth = DateTime(now.year, now.month + 1, 0).day;
+  final triggerDay = math.min(30, lastDayOfMonth);
+  return now.day >= triggerDay;
+}
+
+Future<Set<String>> loadAiIgnoredCategories() async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getStringList(aiIgnoredCategoriesPrefKey) ?? const []).toSet();
+  } catch (_) {
+    return {};
+  }
+}
+
+Future<void> saveAiIgnoredCategories(Set<String> ignored) async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final list = ignored.toList()..sort();
+    await prefs.setStringList(aiIgnoredCategoriesPrefKey, list);
+  } catch (_) {}
+}
 
 class AiAnalysisException implements Exception {
   final String message;

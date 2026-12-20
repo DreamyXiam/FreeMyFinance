@@ -47,13 +47,17 @@ void main() {
       find.widgetWithText(TextField, '希望 AI 如何分析账单？'),
       '只分析支出分类',
     );
-    await tester.ensureVisible(find.text('保存设置'));
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    await Scrollable.ensureVisible(tester.element(find.text('保存设置')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('保存设置'));
     await tester.pumpAndSettle();
     expect(keys.value, 'private-key');
     expect((await Ledger.load()).aiPrompt, '只分析支出分类');
     expect(ledger.exportBackup(), isNot(contains('private-key')));
+    await Scrollable.ensureVisible(tester.element(find.text('已在此设备安全保存')));
+    await tester.pumpAndSettle();
     expect(find.text('已在此设备安全保存'), findsOneWidget);
     await tester.ensureVisible(find.text('删除已保存的 Key'));
     await tester.pumpAndSettle();
@@ -100,9 +104,6 @@ void main() {
       ),
     );
     await tester.tap(find.text('开始分析'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('请根据所选期间的账单汇总'), findsOneWidget);
-    await tester.tap(find.text('发送并分析'));
     await tester.pumpAndSettle();
     expect(ledger.aiHistory.single.response, '本月餐饮支出较高。');
     await tester.tap(find.text('历史记录 (1)'));

@@ -1,7 +1,6 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'ai_analysis.dart';
 import 'ai_history_page.dart';
@@ -39,7 +38,6 @@ class AiAnalysisPanel extends StatefulWidget {
 }
 
 class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
-  static const _ignoredCategoriesPrefKey = 'ai_ignored_categories_v1';
   late final keyStore = widget.keyStore ?? const AiKeyStore();
   bool busy = false;
   String? result;
@@ -48,11 +46,14 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
   @override
   void initState() {
     super.initState();
-    _loadIgnoredCategories().then((loaded) {
-      if (mounted && loaded.isNotEmpty) {
-        setState(() => _ignoredCategories = loaded);
-      }
-    });
+    _reloadIgnoredCategories();
+  }
+
+  Future<void> _reloadIgnoredCategories() async {
+    final loaded = await loadAiIgnoredCategories();
+    if (mounted) {
+      setState(() => _ignoredCategories = loaded);
+    }
   }
 
   List<String> _availableCategories() {
@@ -64,35 +65,6 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
       names.addAll(widget.ledger.expenseCategories);
     }
     return names.toList();
-  }
-
-  Future<void> _toggleIgnoredCategory(String category) async {
-    final next = Set<String>.from(_ignoredCategories);
-    if (next.contains(category)) {
-      next.remove(category);
-    } else {
-      next.add(category);
-    }
-    setState(() => _ignoredCategories = next);
-    await _saveIgnoredCategories(next);
-  }
-
-  Future<Set<String>> _loadIgnoredCategories() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      return (prefs.getStringList(_ignoredCategoriesPrefKey) ?? const [])
-          .toSet();
-    } catch (_) {
-      return {};
-    }
-  }
-
-  Future<void> _saveIgnoredCategories(Set<String> ignored) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final list = ignored.toList()..sort();
-      await prefs.setStringList(_ignoredCategoriesPrefKey, list);
-    } catch (_) {}
   }
 
   Future<void> run() async {
@@ -138,171 +110,27 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
         }
       }
       if (!mounted) return;
-      final selectedIgnored = Set<String>.from(_ignoredCategories);
-      final categoryNames = _availableCategories();
-      final promptCtrl = TextEditingController(text: widget.ledger.aiPrompt);
-      ({String prompt, Set<String> ignored})? confirmed;
-      try {
-        confirmed = await showDialog<({String prompt, Set<String> ignored})>(
-          context: context,
-          builder: (dialogContext) => StatefulBuilder(
-            builder: (dialogContext, setDialogState) {
-              final activePreset = matchBuiltInAiPrompt(promptCtrl.text);
-              final previewSummary = service.summary(
-                report: widget.report,
-                year: widget.year,
-                month: widget.month,
-                currency: widget.currency,
-                ignoredCategories: selectedIgnored,
-              );
-              final previewText = jsonEncode(previewSummary);
-              final activeIgnoredCount = categoryNames
-                  .where(selectedIgnored.contains)
-                  .length;
-              return AlertDialog(
-                title: const Text('AI 分析账单'),
-                content: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        useSharedProxy && sharedQuota != null
-                            ? '将使用云端共享免费额度（本月剩余 ${sharedQuota.remaining}/${sharedQuota.limit} 次），仅发送收支与分类汇总，不会发送账户名称、卡号或逐笔账单。'
-                            : '将向 DeepSeek 发送当前筛选范围的收支及分类汇总。不会发送账户名称、卡号、备注或逐笔账单；调用可能产生 API 费用。',
-                        style: const TextStyle(fontSize: 12.5, height: 1.4),
-                      ),
-                      const SizedBox(height: 12),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          for (final preset in builtInAiPrompts)
-                            ChoiceChip(
-                              label: Text(
-                                preset.title,
-                                style: const TextStyle(fontSize: 11.5),
-                              ),
-                              selected: activePreset?.id == preset.id,
-                              visualDensity: VisualDensity.compact,
-                              showCheckmark: false,
-                              onSelected: (_) => setDialogState(
-                                () => promptCtrl.text = preset.prompt,
-                              ),
-                            ),
-                        ],
-                      ),
-                      if (categoryNames.isNotEmpty) ...[
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                activeIgnoredCount > 0
-                                    ? '忽略分类（已忽略 $activeIgnoredCount 项）'
-                                    : '忽略分类（点击排除不计入分析）',
-                                style: Theme.of(dialogContext)
-                                    .textTheme
-                                    .labelMedium
-                                    ?.copyWith(fontWeight: FontWeight.w700),
-                              ),
-                            ),
-                            if (activeIgnoredCount > 0)
-                              TextButton(
-                                onPressed: () => setDialogState(
-                                  () => selectedIgnored.clear(),
-                                ),
-                                style: TextButton.styleFrom(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 0,
-                                  ),
-                                  minimumSize: const Size(0, 28),
-                                  visualDensity: VisualDensity.compact,
-                                ),
-                                child: const Text(
-                                  '清空',
-                                  style: TextStyle(fontSize: 11.5),
-                                ),
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: [
-                            for (final cat in categoryNames)
-                              FilterChip(
-                                label: Text(
-                                  cat,
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    decoration: selectedIgnored.contains(cat)
-                                        ? TextDecoration.lineThrough
-                                        : null,
-                                  ),
-                                ),
-                                selected: selectedIgnored.contains(cat),
-                                visualDensity: VisualDensity.compact,
-                                onSelected: (ignored) => setDialogState(() {
-                                  if (ignored) {
-                                    selectedIgnored.add(cat);
-                                  } else {
-                                    selectedIgnored.remove(cat);
-                                  }
-                                }),
-                              ),
-                          ],
-                        ),
-                      ],
-                      const SizedBox(height: 10),
-                      TextField(
-                        controller: promptCtrl,
-                        onChanged: (_) => setDialogState(() {}),
-                        minLines: 4,
-                        maxLines: 7,
-                        maxLength: 2000,
-                        decoration: const InputDecoration(labelText: '分析提示词'),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        '发送的账单汇总：$previewText',
-                        style: Theme.of(dialogContext).textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
+      final confirmedPrompt = widget.ledger.aiPrompt.trim();
+      if (confirmedPrompt.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('请先在「提示词与设置」中填写分析提示词'),
+            action: SnackBarAction(
+              label: '去设置',
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => AiSettingsPage(ledger: widget.ledger),
                 ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(dialogContext),
-                    child: const Text('取消'),
-                  ),
-                  FilledButton(
-                    onPressed: () => Navigator.pop(dialogContext, (
-                      prompt: promptCtrl.text.trim(),
-                      ignored: Set<String>.from(selectedIgnored),
-                    )),
-                    child: const Text('发送并分析'),
-                  ),
-                ],
-              );
-            },
+              ).then((_) {
+                if (mounted) _reloadIgnoredCategories();
+              }),
+            ),
           ),
         );
-      } finally {
-        promptCtrl.dispose();
-      }
-      if (!mounted || confirmed == null) return;
-      final confirmedPrompt = confirmed.prompt;
-      final confirmedIgnored = confirmed.ignored;
-      if (confirmedPrompt.isEmpty) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('请填写分析提示词')));
         return;
       }
-      await _saveIgnoredCategories(confirmedIgnored);
+      final confirmedIgnored = await loadAiIgnoredCategories();
       if (mounted) {
         setState(() => _ignoredCategories = Set<String>.from(confirmedIgnored));
       }
@@ -424,7 +252,9 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
                       ),
                     ),
                     Text(
-                      '视角：${preset?.title ?? '自定义提示词'}',
+                      activeIgnoredCount > 0
+                          ? '视角：${preset?.title ?? '自定义提示词'} · 已忽略 $activeIgnoredCount 项'
+                          : '视角：${preset?.title ?? '自定义提示词'}',
                       style: TextStyle(fontSize: 11.5, color: c.muted),
                     ),
                   ],
@@ -437,70 +267,6 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
               ),
             ],
           ),
-          if (availableCats.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Icon(
-                  Icons.filter_alt_off_outlined,
-                  size: 15,
-                  color: activeIgnoredCount > 0 ? c.accent : c.muted,
-                ),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: Text(
-                    activeIgnoredCount > 0
-                        ? '忽略分类（已排除 $activeIgnoredCount 项）'
-                        : '忽略分类（点击排除不计入分析）',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: activeIgnoredCount > 0 ? c.accent : c.muted,
-                    ),
-                  ),
-                ),
-                if (activeIgnoredCount > 0)
-                  TextButton(
-                    onPressed: () async {
-                      setState(() => _ignoredCategories = {});
-                      await _saveIgnoredCategories({});
-                    },
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 0,
-                      ),
-                      minimumSize: const Size(0, 26),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    child: const Text('清空', style: TextStyle(fontSize: 11.5)),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final cat in availableCats)
-                  FilterChip(
-                    label: Text(
-                      cat,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        decoration: _ignoredCategories.contains(cat)
-                            ? TextDecoration.lineThrough
-                            : null,
-                      ),
-                    ),
-                    selected: _ignoredCategories.contains(cat),
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    onSelected: (_) => _toggleIgnoredCategory(cat),
-                  ),
-              ],
-            ),
-          ],
           const SizedBox(height: 10),
           Row(
             children: [
@@ -525,7 +291,7 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
                     builder: (_) => AiSettingsPage(ledger: widget.ledger),
                   ),
                 ).then((_) {
-                  if (mounted) setState(() {});
+                  if (mounted) _reloadIgnoredCategories();
                 }),
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,

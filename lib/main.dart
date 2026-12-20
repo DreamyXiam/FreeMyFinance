@@ -21,6 +21,7 @@ import 'xlsx_export.dart';
 import 'reminders.dart';
 import 'remote_rates.dart';
 import 'monthly_overview.dart';
+import 'ai_analysis.dart';
 import 'ai_analysis_panel.dart';
 import 'ai_settings.dart';
 import 'category_swipe_tile.dart';
@@ -348,7 +349,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     );
     if (!mounted) return;
 
-    if (plan.shouldOpenRegister) {
+    const previewUpgrade = bool.fromEnvironment('PREVIEW_UPGRADE');
+    final shouldCelebrate = plan.shouldCelebrateUpgrade || previewUpgrade;
+    final fromVer = plan.fromVersion.isNotEmpty ? plan.fromVersion : '1.0.5';
+
+    if (shouldCelebrate) {
+      await showUpgradeCelebration(
+        context,
+        fromVersion: fromVer,
+        toVersion: appVersion,
+      );
+      if (!mounted) return;
+    }
+
+    if (plan.shouldOpenRegister || (previewUpgrade && !_cloudSync.isConnected)) {
       await store.markInitialAuthSeen();
       if (!mounted) return;
       await Navigator.of(context).push(
@@ -363,17 +377,108 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (!mounted) return;
     }
 
-    if (plan.shouldCelebrateUpgrade) {
-      showUpgradeCelebration(
-        context,
-        fromVersion: plan.fromVersion,
-        toVersion: appVersion,
-      );
-    }
-
     if (plan.shouldShowOnboarding) {
       final action = await showOnboardingGuideDialog(context);
       await store.recordOnboardingAction(action);
+    }
+
+    _maybeRunMonthlyAutoAnalysis();
+  }
+
+  bool _runningMonthlyAutoAnalysis = false;
+
+  Future<void> _maybeRunMonthlyAutoAnalysis() async {
+    if (_runningMonthlyAutoAnalysis || _isDemoMode) return;
+    final prefs = await SharedPreferences.getInstance();
+    final enabled = prefs.getBool(aiMonthlyAutoAnalysisEnabledKey) ?? false;
+    final lastYm = prefs.getString(aiMonthlyAutoAnalysisLastYmKey);
+    final now = DateTime.now();
+    if (!shouldRunMonthlyAutoAnalysis(
+      now: now,
+      enabled: enabled,
+      lastRunYm: lastYm,
+    )) {
+      return;
+    }
+    _runningMonthlyAutoAnalysis = true;
+    final service = AiAnalysisService();
+    try {
+      const keyStore = AiKeyStore();
+      final key = await keyStore.read();
+      final hasOwnKey = key != null && key.isNotEmpty;
+      var useSharedProxy = false;
+      if (!hasOwnKey) {
+        if (!_cloudSync.isAccountLoggedIn) return;
+        try {
+          final quota = await _cloudSync.fetchSharedAiQuota();
+          if (!quota.available) return;
+          useSharedProxy = true;
+        } catch (_) {
+          return;
+        }
+      }
+      final ignored = await loadAiIgnoredCategories();
+      final cnyAccountIds = ledger.accounts
+          .where((a) => a.currency == 'CNY')
+          .map((a) => a.id)
+          .toSet();
+      final report = Report.calculate(
+        ledger.entries,
+        year: now.year,
+        month: now.month,
+        allowedAccountIds: cnyAccountIds,
+      );
+      final summary = service.summary(
+        report: report,
+        year: now.year,
+        month: now.month,
+        currency: 'CNY',
+        ignoredCategories: ignored,
+      );
+      final summaryText = jsonEncode(summary);
+      final prompt = ledger.aiPrompt.trim();
+      if (prompt.isEmpty) return;
+
+      final answer = useSharedProxy
+          ? await service.analyzeViaSharedProxy(
+              cloudSync: _cloudSync,
+              summary: summary,
+              prompt: prompt,
+            )
+          : await service.analyze(
+              apiKey: key!,
+              summary: summary,
+              prompt: prompt,
+            );
+
+      final ts = DateTime.now();
+      await widget.ledger.addAiAnalysis(
+        AiAnalysisRecord(
+          id: ts.microsecondsSinceEpoch.toString(),
+          createdAt: ts,
+          period: summary['period'] as String,
+          currency: 'CNY',
+          scope: '全部账户（月度自动）',
+          prompt: prompt,
+          summary: summaryText,
+          response: answer,
+        ),
+      );
+      await prefs.setString(aiMonthlyAutoAnalysisLastYmKey, yearMonthKey(now));
+
+      final preview = answer.replaceAll('\n', ' ').trim();
+      final body = preview.length > 120
+          ? '${preview.substring(0, 120)}...'
+          : preview;
+      await ReminderService().showMonthlyAnalysisNotification(
+        title: '${now.month}月 AI 账单分析已生成',
+        body: body,
+      );
+    } catch (_) {
+      // Retry on next launch/resume if network or API failed.
+    } finally {
+      service.close();
+      _runningMonthlyAutoAnalysis = false;
     }
   }
 
@@ -791,6 +896,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (!_isDemoMode) {
         _generateDueBills();
         _refreshPendingCaptures();
+        _maybeRunMonthlyAutoAnalysis();
       }
     }
   }

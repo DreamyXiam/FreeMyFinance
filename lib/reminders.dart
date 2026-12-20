@@ -6,6 +6,7 @@ import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
 const _reminderId = 701;
+const _monthlyAiNotificationId = 702;
 tz.TZDateTime nextDailyReminder(tz.TZDateTime now, int minuteOfDay) {
   if (minuteOfDay < 0 || minuteOfDay >= 1440) {
     throw ArgumentError('invalid time');
@@ -85,5 +86,38 @@ class ReminderService {
     await _plugin.cancel(id: _reminderId);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('daily_reminder_enabled', false);
+  }
+
+  Future<void> showMonthlyAnalysisNotification({
+    required String title,
+    required String body,
+  }) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _init();
+      final android = _plugin
+          .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >();
+      final granted = await android?.requestNotificationsPermission();
+      if (granted == false) return;
+      await _plugin.show(
+        id: _monthlyAiNotificationId,
+        title: title,
+        body: body,
+        notificationDetails: const NotificationDetails(
+          android: AndroidNotificationDetails(
+            'monthly_ai_analysis',
+            '月度 AI 账单分析',
+            channelDescription: '每月 30 号自动运行账单分析并推送结果通知',
+            importance: Importance.defaultImportance,
+            priority: Priority.defaultPriority,
+            styleInformation: BigTextStyleInformation(''),
+          ),
+        ),
+      );
+    } catch (_) {
+      // Never block app flow if notification permission or plugin is unavailable.
+    }
   }
 }

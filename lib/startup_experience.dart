@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -101,19 +102,22 @@ class StartupExperienceStore {
 
 /// Triggers a full-screen celebratory overlay with parabolic fireworks and
 /// smiley emoji particles rising from the bottom and sinking back down.
-void showUpgradeCelebration(
+/// Completes when the animation finishes or the user taps the banner to dismiss.
+Future<void> showUpgradeCelebration(
   BuildContext context, {
   String fromVersion = '',
   String toVersion = appVersion,
 }) {
   final overlay = Overlay.maybeOf(context, rootOverlay: true);
-  if (overlay == null) return;
+  if (overlay == null) return Future.value();
+  final completer = Completer<void>();
   late final OverlayEntry entry;
   var removed = false;
   void removeOverlay() {
     if (removed) return;
     removed = true;
     entry.remove();
+    if (!completer.isCompleted) completer.complete();
   }
 
   entry = OverlayEntry(
@@ -124,6 +128,7 @@ void showUpgradeCelebration(
     ),
   );
   overlay.insert(entry);
+  return completer.future;
 }
 
 class _FireworkSpark {

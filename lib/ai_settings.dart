@@ -5,6 +5,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'ai_analysis.dart';
 import 'ai_prompts.dart';
 import 'ai_usage.dart';
 import 'be_ui.dart';
@@ -41,6 +42,8 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   bool configured = false, busy = true, visible = false, testingKey = false;
   AiUsageStats usage = const AiUsageStats();
   ScreenshotEngine screenshotEngine = ScreenshotEngine.localOcr;
+  Set<String> ignoredCategories = {};
+  bool monthlyAutoAnalysisEnabled = false;
 
   @override
   void initState() {
@@ -58,6 +61,8 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
       final engine = preferredScreenshotEngine(
         prefs.getString(screenshotEnginePreferenceKey),
       );
+      final ignored = await loadAiIgnoredCategories();
+      final autoMonthly = prefs.getBool(aiMonthlyAutoAnalysisEnabledKey) ?? false;
       final key = await keyStore.read();
       final stats = await const AiUsageStore().load();
       if (mounted) {
@@ -65,6 +70,8 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
           configured = key != null && key.isNotEmpty;
           usage = stats;
           screenshotEngine = engine;
+          ignoredCategories = ignored;
+          monthlyAutoAnalysisEnabled = autoMonthly;
           busy = false;
         });
       }
@@ -85,6 +92,23 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
       screenshotEnginePreferenceKey,
       next == ScreenshotEngine.ai ? 'ai' : 'local_ocr',
     );
+  }
+
+  Future<void> _toggleIgnoredCategory(String category) async {
+    final next = Set<String>.from(ignoredCategories);
+    if (next.contains(category)) {
+      next.remove(category);
+    } else {
+      next.add(category);
+    }
+    setState(() => ignoredCategories = next);
+    await saveAiIgnoredCategories(next);
+  }
+
+  Future<void> _setMonthlyAutoAnalysis(bool enabled) async {
+    setState(() => monthlyAutoAnalysisEnabled = enabled);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(aiMonthlyAutoAnalysisEnabledKey, enabled);
   }
 
   Future<void> testConnection() async {
@@ -525,6 +549,111 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                     decoration: const InputDecoration(hintText: '希望 AI 如何分析账单？'),
                   ),
                 ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            _bentoCard(
+              c,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.filter_alt_off_outlined,
+                        color: c.accent,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          ignoredCategories.isNotEmpty
+                              ? '忽略分类（已排除 ${ignoredCategories.length} 项）'
+                              : '忽略分类（分析时排除）',
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      if (ignoredCategories.isNotEmpty)
+                        TextButton(
+                          onPressed: () async {
+                            setState(() => ignoredCategories = {});
+                            await saveAiIgnoredCategories({});
+                          },
+                          child: const Text('清空'),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '选中的支出分类不会计入 AI 账单分析的汇总金额与占比（例如房租、代付、转账等大额固定项）。',
+                    style: TextStyle(color: c.muted, fontSize: 12, height: 1.4),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final cat in ({
+                        ...widget.ledger.expenseCategories,
+                        ...ignoredCategories,
+                      }.toList()))
+                        FilterChip(
+                          label: Text(
+                            cat,
+                            style: TextStyle(
+                              fontSize: 12,
+                              decoration: ignoredCategories.contains(cat)
+                                  ? TextDecoration.lineThrough
+                                  : null,
+                            ),
+                          ),
+                          selected: ignoredCategories.contains(cat),
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) => _toggleIgnoredCategory(cat),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            _bentoCard(
+              c,
+              child: Material(
+                color: Colors.transparent,
+                child: SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  secondary: Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: c.accentSoft,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      Icons.event_repeat_rounded,
+                      color: c.accent,
+                      size: 19,
+                    ),
+                  ),
+                  title: const Text(
+                    '每月 30 号自动运行分析',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                  ),
+                  subtitle: Text(
+                    '每月 30 号（2 月为月末）自动分析本月账单并推送通知，默认使用上方提示词与忽略分类。',
+                    style: TextStyle(
+                      color: c.muted,
+                      fontSize: 12,
+                      height: 1.35,
+                    ),
+                  ),
+                  value: monthlyAutoAnalysisEnabled,
+                  onChanged: busy ? null : _setMonthlyAutoAnalysis,
+                ),
               ),
             ),
             const SizedBox(height: 14),

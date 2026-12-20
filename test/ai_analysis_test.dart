@@ -89,4 +89,48 @@ void main() {
     expect(summary['ignored_categories'], ['房租']);
     service.close();
   });
+
+  test('shouldRunMonthlyAutoAnalysis triggers on 30th or end of Feb once per month', () {
+    expect(
+      shouldRunMonthlyAutoAnalysis(
+        now: DateTime(2026, 12, 29),
+        enabled: true,
+        lastRunYm: null,
+      ),
+      isFalse,
+    );
+    expect(
+      shouldRunMonthlyAutoAnalysis(
+        now: DateTime(2026, 12, 30),
+        enabled: true,
+        lastRunYm: null,
+      ),
+      isTrue,
+    );
+    expect(
+      shouldRunMonthlyAutoAnalysis(
+        now: DateTime(2026, 12, 30),
+        enabled: true,
+        lastRunYm: '2026-12',
+      ),
+      isFalse,
+    );
+    expect(
+      shouldRunMonthlyAutoAnalysis(
+        now: DateTime(2026, 12, 30),
+        enabled: false,
+        lastRunYm: null,
+      ),
+      isFalse,
+    );
+    // Feb 2026 has 28 days -> triggers on Feb 28
+    expect(
+      shouldRunMonthlyAutoAnalysis(
+        now: DateTime(2026, 2, 28),
+        enabled: true,
+        lastRunYm: '2026-01',
+      ),
+      isTrue,
+    );
+  });
 }
