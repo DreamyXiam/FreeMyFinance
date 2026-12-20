@@ -14,8 +14,14 @@ enum _AuthSubTab { login, register, reset }
 class CloudAuthPage extends StatefulWidget {
   final CloudSyncController sync;
   final Ledger ledger;
+  final bool initialRegister;
 
-  const CloudAuthPage({super.key, required this.sync, required this.ledger});
+  const CloudAuthPage({
+    super.key,
+    required this.sync,
+    required this.ledger,
+    this.initialRegister = false,
+  });
 
   @override
   State<CloudAuthPage> createState() => _CloudAuthPageState();
@@ -23,7 +29,9 @@ class CloudAuthPage extends StatefulWidget {
 
 class _CloudAuthPageState extends State<CloudAuthPage> {
   bool _useWebDav = false;
-  _AuthSubTab _subTab = _AuthSubTab.login;
+  late _AuthSubTab _subTab = widget.initialRegister
+      ? _AuthSubTab.register
+      : _AuthSubTab.login;
   bool _busy = false;
   bool _obscurePassword = true;
   int _cooldown = 0;
@@ -419,6 +427,11 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
           appBar: AppBar(
             title: Text(widget.sync.isConnected ? '云同步与账号管理' : '登录 / 注册云同步'),
             actions: [
+              if (widget.initialRegister && !widget.sync.isConnected)
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('先离线使用'),
+                ),
               if (!_useWebDav)
                 IconButton(
                   tooltip: '同步服务器地址设置',

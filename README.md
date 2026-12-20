@@ -2,9 +2,9 @@
 
 **FreeMyFinance** 是一款面向 Android 与 iOS 的**本地优先（Local-First）**个人记账与多币种资产管理应用。默认纯本机离线使用，同时支持**可选自建云同步**（邮箱验证码账号 / WebDAV 网盘），让你在换机、重装与多设备之间无缝衔接，所有敏感凭据（完整卡号、CVV 安全码、API Key）始终隔离在本机安全区。
 
-- **当前版本**：`v1.1.0`（`versionCode 8`，Android 真机 `arm64-v8a` 精简签名包 **`16.65 MB`**，较上版直降 **82.1%**）
+- **当前版本**：`v1.1.0`（`versionCode 8`，Android 真机 `arm64-v8a` 精简签名包 **`16.67 MB`**，较上版直降 **82.1%**）
 - **下载渠道**：[GitHub Releases 最新版](https://github.com/DreamyXiam/FreeMyFinance/releases/latest) ｜ 国内备用直链见 [update_sources.md](update_sources.md)
-- **v1.1.0 APK SHA-256**：`a6f6590092d2d852e4c5f5da0027560142ff8266d389fca2e4ea4972c3dec450`
+- **v1.1.0 APK SHA-256**：`d34b1c5522f159ac11ed332bcbe67942ef518f4afb85fb4a1fad5f65aa46a8a7`
 
 ---
 

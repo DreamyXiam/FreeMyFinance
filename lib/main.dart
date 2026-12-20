@@ -38,6 +38,7 @@ import 'cloud_sync.dart';
 import 'demo_mode.dart';
 import 'launcher_icon_switcher.dart';
 import 'my_page.dart';
+import 'startup_experience.dart';
 import 'theme_controller.dart';
 import 'user_avatar.dart';
 
@@ -307,6 +308,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   late final CloudSyncController _cloudSync =
       widget.cloudSync ?? CloudSyncController();
   Ledger get ledger => _demoLedger ?? widget.ledger;
+  late final Future<void> _cloudInitFuture;
+  bool _startupExperienceRan = false;
+
   @override
   void initState() {
     super.initState();
@@ -315,7 +319,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _loadBalanceVisibility();
     _cloudSync.onSettingsRestored = _loadBalanceVisibility;
     _cloudSync.attachLedger(widget.ledger);
-    _cloudSync.initialize();
+    _cloudInitFuture = _cloudSync.initialize();
     _autoCaptureBridge.setChannelHandlers(
       onAction: _handleAutoCaptureAction,
       onSharedImage: _handleSharedImage,
@@ -326,8 +330,51 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _refreshPendingCaptures();
       _consumePendingNotificationAction();
       _consumeSharedImage();
+      _runStartupExperience();
       maybeAutoTriggerChristmas2026(context);
     });
+  }
+
+  Future<void> _runStartupExperience() async {
+    if (_startupExperienceRan || _isDemoMode) return;
+    _startupExperienceRan = true;
+    await _cloudInitFuture;
+    if (!mounted || _isDemoMode) return;
+    const store = StartupExperienceStore();
+    final hasData = ledger.accounts.isNotEmpty || ledger.entries.isNotEmpty;
+    final plan = await store.evaluate(
+      isCloudConnected: _cloudSync.isConnected,
+      hasExistingLedgerData: hasData,
+    );
+    if (!mounted) return;
+
+    if (plan.shouldOpenRegister) {
+      await store.markInitialAuthSeen();
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => CloudAuthPage(
+            sync: _cloudSync,
+            ledger: ledger,
+            initialRegister: true,
+          ),
+        ),
+      );
+      if (!mounted) return;
+    }
+
+    if (plan.shouldCelebrateUpgrade) {
+      showUpgradeCelebration(
+        context,
+        fromVersion: plan.fromVersion,
+        toVersion: appVersion,
+      );
+    }
+
+    if (plan.shouldShowOnboarding) {
+      final action = await showOnboardingGuideDialog(context);
+      await store.recordOnboardingAction(action);
+    }
   }
 
   @override
