@@ -12,12 +12,14 @@ enum OnboardingGuideAction { later, never, completed }
 
 class StartupPlan {
   final bool shouldCelebrateUpgrade;
+  final bool isWelcome;
   final String fromVersion;
   final bool shouldOpenRegister;
   final bool shouldShowOnboarding;
 
   const StartupPlan({
     required this.shouldCelebrateUpgrade,
+    this.isWelcome = false,
     required this.fromVersion,
     required this.shouldOpenRegister,
     required this.shouldShowOnboarding,
@@ -76,7 +78,8 @@ class StartupExperienceStore {
     }
 
     return StartupPlan(
-      shouldCelebrateUpgrade: isUpgraded,
+      shouldCelebrateUpgrade: isUpgraded || isFreshInstall,
+      isWelcome: isFreshInstall && !isUpgraded,
       fromVersion: lastSeen ?? '',
       shouldOpenRegister:
           (isFreshInstall || isLegacyUpgrade) &&
@@ -114,6 +117,7 @@ Future<void> showUpgradeCelebration(
   BuildContext context, {
   String fromVersion = '',
   String toVersion = appVersion,
+  bool isWelcome = false,
 }) {
   final overlay = Overlay.maybeOf(context, rootOverlay: true);
   if (overlay == null) return Future.value();
@@ -131,6 +135,7 @@ Future<void> showUpgradeCelebration(
     builder: (_) => _UpgradeCelebrationOverlay(
       fromVersion: fromVersion,
       toVersion: toVersion,
+      isWelcome: isWelcome,
       onDone: removeOverlay,
     ),
   );
@@ -185,11 +190,13 @@ class _EmojiParticle {
 class _UpgradeCelebrationOverlay extends StatefulWidget {
   final String fromVersion;
   final String toVersion;
+  final bool isWelcome;
   final VoidCallback onDone;
 
   const _UpgradeCelebrationOverlay({
     required this.fromVersion,
     required this.toVersion,
+    this.isWelcome = false,
     required this.onDone,
   });
 
@@ -294,9 +301,11 @@ class _UpgradeCelebrationOverlayState extends State<_UpgradeCelebrationOverlay>
   @override
   Widget build(BuildContext context) {
     final c = BeColors.of(context);
-    final label = widget.fromVersion.isNotEmpty
-        ? '已升级至 v${widget.toVersion}（原 v${widget.fromVersion}）'
-        : '升级成功 · 欢迎体验 v${widget.toVersion}';
+    final label = widget.isWelcome
+        ? '欢迎使用 FreeMyFinance v${widget.toVersion}'
+        : (widget.fromVersion.isNotEmpty
+            ? '已升级至 v${widget.toVersion}（原 v${widget.fromVersion}）'
+            : '升级成功 · 欢迎体验 v${widget.toVersion}');
     final t = _progress;
     final bannerOpacity = t < 0.08
         ? (t / 0.08)

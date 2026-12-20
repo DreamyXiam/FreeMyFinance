@@ -15,7 +15,7 @@ void main() {
     expect(StartupExperienceStore.compareVersions('v1.1.0', '1.1.0'), 0);
     expect(StartupExperienceStore.compareVersions('1.2.0', '1.1.9'), greaterThan(0));
 
-    // Fresh install & unauthenticated -> open register + show onboarding
+    // Fresh install & unauthenticated -> onboarding + register prompt + welcome animation
     final freshPlan = await store.evaluate(
       isCloudConnected: false,
       hasExistingLedgerData: false,
@@ -23,7 +23,8 @@ void main() {
     );
     expect(freshPlan.shouldOpenRegister, isTrue);
     expect(freshPlan.shouldShowOnboarding, isTrue);
-    expect(freshPlan.shouldCelebrateUpgrade, isFalse);
+    expect(freshPlan.shouldCelebrateUpgrade, isTrue);
+    expect(freshPlan.isWelcome, isTrue);
 
     // User clicks "以后再说" -> onboarding should remind again next launch
     await store.markInitialAuthSeen();

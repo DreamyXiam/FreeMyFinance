@@ -4,7 +4,7 @@
 
 - **当前版本**：`v1.1.0`（`versionCode 8`，Android 真机 `arm64-v8a` 精简签名包 **`16.67 MB`**，较上版直降 **82.1%**）
 - **下载渠道**：[GitHub Releases 最新版](https://github.com/DreamyXiam/FreeMyFinance/releases/latest) ｜ 国内备用直链见 [update_sources.md](update_sources.md)
-- **v1.1.0 APK SHA-256**：`93dee753bacfc2dedb635ad311ba322f869c2e4f0226d9741702a2a53f1981c7`
+- **v1.1.0 APK SHA-256**：`be23bfe481f86c749994a57a73f77acc544edecff734eba4bd47777c317d4118`
 
 ---
 

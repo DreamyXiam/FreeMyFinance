@@ -392,6 +392,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         context,
         fromVersion: fromVer,
         toVersion: appVersion,
+        isWelcome: plan.isWelcome && !previewUpgrade,
       );
       if (!mounted) return;
     }
