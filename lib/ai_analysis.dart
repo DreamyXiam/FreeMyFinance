@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import 'ai_usage.dart';
+import 'cloud_sync.dart';
 import 'reports.dart';
 
 class AiAnalysisException implements Exception {
@@ -104,6 +105,47 @@ class AiAnalysisService {
       rethrow;
     } catch (_) {
       throw const AiAnalysisException('DeepSeek 返回内容为空或格式不正确');
+    }
+  }
+
+  Future<String> analyzeViaSharedProxy({
+    required CloudSyncController cloudSync,
+    required Map<String, dynamic> summary,
+    required String prompt,
+  }) async {
+    if (prompt.trim().isEmpty || prompt.length > 2000) {
+      throw const AiAnalysisException('请填写不超过 2000 字的分析提示词');
+    }
+    try {
+      final body = await cloudSync.callSharedAiChat(
+        maxTokens: 1600,
+        thinking: const {'type': 'disabled'},
+        messages: [
+          {
+            'role': 'system',
+            'content': '你是个人记账数据分析助手。仅依据提供的汇总数据回答；不要推断身份、编造趋势或提供投资建议。',
+          },
+          {
+            'role': 'user',
+            'content': '${prompt.trim()}\n\n账单汇总：${jsonEncode(summary)}',
+          },
+        ],
+      );
+      await const AiUsageStore().recordFromResponseBody(body);
+      final choices = body['choices'] as List;
+      final content =
+          (choices.first as Map<String, dynamic>)['message']['content']
+              as String?;
+      if (content == null || content.trim().isEmpty) {
+        throw const AiAnalysisException('共享 AI 返回了空内容，请稍后重试');
+      }
+      return content.trim();
+    } on CloudSyncException catch (e) {
+      throw AiAnalysisException(e.message);
+    } on AiAnalysisException {
+      rethrow;
+    } catch (_) {
+      throw const AiAnalysisException('共享 AI 返回内容为空或格式不正确');
     }
   }
 

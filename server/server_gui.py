@@ -179,6 +179,7 @@ class ServerGuiApp(tk.Tk):
         self._configure_ttk_table()
         self._build_layout()
         self._load_app_update_fields()
+        self._load_shared_ai_fields()
         self._refresh_status()
         self._refresh_users()
         self._refresh_logs()
@@ -323,6 +324,7 @@ class ServerGuiApp(tk.Tk):
         self._tab_buttons: dict[str, tk.Label] = {}
         for key, label in [
             ("overview", "概览与版本发布"),
+            ("ai", "共享 AI 额度"),
             ("users", "用户管理"),
             ("logs", "运行日志"),
         ]:
@@ -351,11 +353,13 @@ class ServerGuiApp(tk.Tk):
 
         self.tab_frames: dict[str, tk.Frame] = {
             "overview": tk.Frame(self.body, bg=BG),
+            "ai": tk.Frame(self.body, bg=BG),
             "users": tk.Frame(self.body, bg=BG),
             "logs": tk.Frame(self.body, bg=BG),
         }
 
         self._build_overview_tab(self.tab_frames["overview"])
+        self._build_ai_tab(self.tab_frames["ai"])
         self._build_users_tab(self.tab_frames["users"])
         self._build_logs_tab(self.tab_frames["logs"])
         self._switch_tab("overview")
@@ -481,6 +485,159 @@ class ServerGuiApp(tk.Tk):
         )
         self.txt_health.pack(fill=tk.BOTH, expand=True)
 
+    def _build_ai_tab(self, parent: tk.Frame) -> None:
+        card = _card(parent, padx=20, pady=18)
+        card.pack(fill=tk.X, pady=(0, 12))
+
+        top_row = tk.Frame(card, bg=CARD)
+        top_row.pack(fill=tk.X, pady=(0, 6))
+        tk.Label(top_row, text="共享 AI API 配置（仅限登录用户）", font=(FONT_UI, 11, "bold"), bg=CARD, fg=FG).pack(side=tk.LEFT)
+        self.ai_key_badge = tk.Label(
+            top_row,
+            text="● 未配置密钥",
+            font=(FONT_UI, 8, "bold"),
+            bg=MUTED_BG,
+            fg=MUTED_FG,
+            padx=9,
+            pady=2,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+        )
+        self.ai_key_badge.pack(side=tk.LEFT, padx=(10, 0))
+
+        tk.Label(
+            card,
+            text="共享 API Key 使用服务端 AES-256-GCM 加密落盘，绝不下发给任何客户端；用户每次成功调用自动计入当月次数，可在「用户管理」中查看并单独调整。",
+            font=(FONT_UI, 8),
+            bg=CARD,
+            fg=MUTED_FG,
+        ).pack(anchor="w", pady=(0, 14))
+
+        self.var_ai_enabled = tk.BooleanVar(value=False)
+        tk.Checkbutton(
+            card,
+            text="启用共享 AI 服务（未启用时用户仍可使用自己的 DeepSeek API Key）",
+            variable=self.var_ai_enabled,
+            bg=CARD,
+            fg=FG,
+            activebackground=CARD,
+            selectcolor=CARD,
+            font=(FONT_UI, 9, "bold"),
+        ).pack(anchor="w", pady=(0, 12))
+
+        grid = tk.Frame(card, bg=CARD)
+        grid.pack(fill=tk.X)
+        grid.columnconfigure(1, weight=1)
+
+        tk.Label(grid, text="共享 API Key", font=(FONT_UI, 9), bg=CARD, fg=FG, width=16, anchor="w").grid(row=0, column=0, pady=6, sticky="w")
+        self.ent_ai_key = _entry(grid, width=44)
+        self.ent_ai_key.configure(show="•")
+        self.ent_ai_key.grid(row=0, column=1, pady=6, sticky="ew", ipady=5)
+
+        tk.Label(grid, text="API Base URL", font=(FONT_UI, 9), bg=CARD, fg=FG, width=16, anchor="w").grid(row=1, column=0, pady=6, sticky="w")
+        self.ent_ai_base = _entry(grid, width=44)
+        self.ent_ai_base.grid(row=1, column=1, pady=6, sticky="ew", ipady=5)
+
+        tk.Label(grid, text="模型名称", font=(FONT_UI, 9), bg=CARD, fg=FG, width=16, anchor="w").grid(row=2, column=0, pady=6, sticky="w")
+        row_model = tk.Frame(grid, bg=CARD)
+        row_model.grid(row=2, column=1, pady=6, sticky="ew")
+        self.ent_ai_model = _entry(row_model, width=22)
+        self.ent_ai_model.pack(side=tk.LEFT, ipady=5)
+
+        tk.Label(row_model, text="默认每人每月次数", font=(FONT_UI, 9), bg=CARD, fg=FG).pack(side=tk.LEFT, padx=(20, 8))
+        self.ent_ai_limit = _entry(row_model, width=8)
+        self.ent_ai_limit.pack(side=tk.LEFT, ipady=5)
+        tk.Label(row_model, text="次 / 月（默认 10）", font=(FONT_UI, 8), bg=CARD, fg=MUTED_FG).pack(side=tk.LEFT, padx=(6, 0))
+
+        foot = tk.Frame(card, bg=CARD)
+        foot.pack(fill=tk.X, pady=(14, 0))
+        tk.Label(foot, text="提示：API Key 框留空点击保存将保持现有已加密密钥不变。", font=(FONT_UI, 8), bg=CARD, fg=MUTED_FG).pack(side=tk.LEFT)
+        ShadcnButton(foot, "保存 AI 配置", self.save_shared_ai_config, variant="primary", padx=16, pady=6).pack(side=tk.RIGHT)
+        ShadcnButton(foot, "清除密钥", self.clear_shared_ai_key, variant="destructive", padx=12, pady=6).pack(side=tk.RIGHT, padx=(0, 8))
+
+        # Summary card
+        sum_card = _card(parent, padx=20, pady=16)
+        sum_card.pack(fill=tk.X)
+        tk.Label(sum_card, text="本月共享调用总览", font=(FONT_UI, 10, "bold"), bg=CARD, fg=FG).pack(anchor="w")
+        self.var_ai_month_summary = tk.StringVar(value="加载中...")
+        tk.Label(sum_card, textvariable=self.var_ai_month_summary, font=(FONT_UI, 9), bg=CARD, fg=MUTED_FG).pack(anchor="w", pady=(6, 0))
+
+    def _load_shared_ai_fields(self) -> None:
+        try:
+            cfg = sync_app._get_shared_ai_config(include_key=False)
+            self.var_ai_enabled.set(bool(cfg["enabled"]))
+            self.ent_ai_base.delete(0, tk.END)
+            self.ent_ai_base.insert(0, cfg["base_url"])
+            self.ent_ai_model.delete(0, tk.END)
+            self.ent_ai_model.insert(0, cfg["model"])
+            self.ent_ai_limit.delete(0, tk.END)
+            self.ent_ai_limit.insert(0, str(cfg["default_monthly_limit"]))
+            if cfg["configured"]:
+                self.ai_key_badge.configure(text="● 已加密配置", bg=OK_BG, fg=OK_FG, highlightbackground=OK_BORDER)
+            else:
+                self.ai_key_badge.configure(text="● 未配置密钥", bg=MUTED_BG, fg=MUTED_FG, highlightbackground=BORDER)
+
+            month = sync_app._current_ai_month()
+            with sync_app.get_db() as db:
+                row = db.execute(
+                    "SELECT COALESCE(SUM(used_count),0) AS calls, COALESCE(SUM(total_tokens),0) AS toks, COUNT(*) AS users FROM ai_usage_monthly WHERE month = ?",
+                    (month,),
+                ).fetchone()
+            self.var_ai_month_summary.set(
+                f"月份：{month}   ·   调用总次数：{int(row['calls'])} 次   ·   累计 Token：{int(row['toks'])}   ·   活跃使用人数：{int(row['users'])} 人"
+            )
+        except Exception:
+            pass
+
+    def save_shared_ai_config(self) -> None:
+        base_url = self.ent_ai_base.get().strip().rstrip("/")
+        model = self.ent_ai_model.get().strip() or "deepseek-flash"
+        if not (base_url.startswith("https://") or base_url.startswith("http://")):
+            messagebox.showwarning("地址无效", "API Base URL 必须以 https:// 开头。")
+            return
+        try:
+            default_limit = int(self.ent_ai_limit.get().strip())
+            if default_limit < 0 or default_limit > 10000:
+                raise ValueError()
+        except ValueError:
+            messagebox.showwarning("次数无效", "默认每人每月次数必须是 0 ~ 10000 的整数。")
+            return
+        new_key = self.ent_ai_key.get().strip()
+        now = int(time.time())
+        with sync_app.get_db() as db:
+            existing = db.execute("SELECT encrypted_api_key FROM shared_ai_config WHERE id = 1").fetchone()
+            if new_key:
+                enc_key = sync_app._encrypt_blob(new_key)
+            else:
+                enc_key = existing["encrypted_api_key"] if existing else None
+            db.execute(
+                """
+                INSERT INTO shared_ai_config (id, enabled, encrypted_api_key, base_url, model, default_monthly_limit, updated_at)
+                VALUES (1, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    enabled = excluded.enabled,
+                    encrypted_api_key = excluded.encrypted_api_key,
+                    base_url = excluded.base_url,
+                    model = excluded.model,
+                    default_monthly_limit = excluded.default_monthly_limit,
+                    updated_at = excluded.updated_at
+                """,
+                (1 if self.var_ai_enabled.get() else 0, enc_key, base_url, model, default_limit, now),
+            )
+        self.ent_ai_key.delete(0, tk.END)
+        self._load_shared_ai_fields()
+        self._refresh_users()
+        messagebox.showinfo("保存成功", "共享 AI 配置已加密保存并立即生效（无需重启服务）。")
+
+    def clear_shared_ai_key(self) -> None:
+        if not messagebox.askyesno("确认清除", "确定清除已保存的共享 API Key 并停用共享 AI 吗？"):
+            return
+        with sync_app.get_db() as db:
+            db.execute("UPDATE shared_ai_config SET enabled = 0, encrypted_api_key = NULL, updated_at = ? WHERE id = 1", (int(time.time()),))
+        self.ent_ai_key.delete(0, tk.END)
+        self._load_shared_ai_fields()
+        messagebox.showinfo("已清除", "共享 API Key 已清除。")
+
     def _build_users_tab(self, parent: tk.Frame) -> None:
         card = _card(parent, padx=18, pady=16)
         card.pack(fill=tk.BOTH, expand=True)
@@ -496,23 +653,25 @@ class ServerGuiApp(tk.Tk):
         right = tk.Frame(bar, bg=CARD)
         right.pack(side=tk.RIGHT)
         ShadcnButton(right, "刷新", self._refresh_users, variant="outline", padx=11, pady=5).pack(side=tk.LEFT, padx=(0, 6))
+        ShadcnButton(right, "调整 AI 次数", self.edit_selected_user_ai_limit, variant="outline", padx=11, pady=5).pack(side=tk.LEFT, padx=(0, 6))
         ShadcnButton(right, "冻结 / 解冻", self.toggle_selected_user, variant="secondary", padx=11, pady=5).pack(side=tk.LEFT, padx=(0, 6))
         ShadcnButton(right, "删除账号", self.delete_selected_user, variant="destructive", padx=11, pady=5).pack(side=tk.LEFT)
 
         table_wrap = tk.Frame(card, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
         table_wrap.pack(fill=tk.BOTH, expand=True)
 
-        cols = ("id", "email", "nickname", "status", "snaps", "device", "sync_at", "bytes")
+        cols = ("id", "email", "nickname", "status", "ai_quota", "snaps", "device", "sync_at", "bytes")
         self.tree = ttk.Treeview(table_wrap, columns=cols, show="headings", style="Shadcn.Treeview")
         for key, text, width, anchor in [
-            ("id", "ID", 52, "center"),
-            ("email", "邮箱", 210, "w"),
-            ("nickname", "昵称", 105, "w"),
-            ("status", "状态", 72, "center"),
-            ("snaps", "快照 / 最新版", 115, "center"),
-            ("device", "最近设备", 108, "w"),
-            ("sync_at", "最近同步", 148, "center"),
-            ("bytes", "密文占用", 88, "e"),
+            ("id", "ID", 46, "center"),
+            ("email", "邮箱", 190, "w"),
+            ("nickname", "昵称", 95, "w"),
+            ("status", "状态", 66, "center"),
+            ("ai_quota", "本月 AI", 88, "center"),
+            ("snaps", "快照 / 最新版", 104, "center"),
+            ("device", "最近设备", 96, "w"),
+            ("sync_at", "最近同步", 138, "center"),
+            ("bytes", "密文占用", 80, "e"),
         ]:
             self.tree.heading(key, text=text)
             self.tree.column(key, width=width, anchor=anchor)
@@ -677,6 +836,7 @@ class ServerGuiApp(tk.Tk):
         self._refresh_users()
         self._refresh_logs()
         self._load_app_update_fields()
+        self._load_shared_ai_fields()
 
     # --- App Update Publisher ---
 
@@ -793,11 +953,15 @@ class ServerGuiApp(tk.Tk):
         for item in self.tree.get_children():
             self.tree.delete(item)
         try:
+            cfg = sync_app._get_shared_ai_config(include_key=False)
+            default_lim = int(cfg["default_monthly_limit"])
+            cur_month = sync_app._current_ai_month()
             with sync_app.get_db() as db:
                 rows = db.execute(
                     """
                     SELECT
-                        u.id, u.email, u.nickname, u.is_disabled, u.last_sync_at,
+                        u.id, u.email, u.nickname, u.is_disabled, u.last_sync_at, u.ai_monthly_limit,
+                        COALESCE(au.used_count, 0) AS ai_used,
                         COUNT(s.id) AS snapshot_count,
                         COALESCE(MAX(s.revision), 0) AS latest_revision,
                         COALESCE(
@@ -807,14 +971,19 @@ class ServerGuiApp(tk.Tk):
                         (SELECT s2.device_name FROM ledger_snapshots s2 WHERE s2.user_id = u.id ORDER BY s2.revision DESC LIMIT 1) AS latest_device,
                         (SELECT s2.created_at FROM ledger_snapshots s2 WHERE s2.user_id = u.id ORDER BY s2.revision DESC LIMIT 1) AS latest_snap_at
                     FROM users u
+                    LEFT JOIN ai_usage_monthly au ON au.user_id = u.id AND au.month = ?
                     LEFT JOIN ledger_snapshots s ON s.user_id = u.id
                     GROUP BY u.id
                     ORDER BY u.id DESC
-                    """
+                    """,
+                    (cur_month,),
                 ).fetchall()
             for r in rows:
                 nick = (r["nickname"] or "").strip() or r["email"].split("@")[0]
                 st = "已冻结" if r["is_disabled"] else "正常"
+                override_lim = r["ai_monthly_limit"]
+                eff_lim = int(override_lim) if override_lim is not None else default_lim
+                ai_quota_txt = f"{int(r['ai_used'])} / {eff_lim}{'*' if override_lim is not None else ''}"
                 snaps = f"{r['snapshot_count']} 份 / rev {r['latest_revision']}"
                 ts = int(r["latest_snap_at"] or r["last_sync_at"] or 0) or None
                 self.tree.insert(
@@ -825,6 +994,7 @@ class ServerGuiApp(tk.Tk):
                         r["email"],
                         nick,
                         st,
+                        ai_quota_txt,
                         snaps,
                         r["latest_device"] or "-",
                         _fmt_ts(ts),
@@ -833,6 +1003,80 @@ class ServerGuiApp(tk.Tk):
                 )
         except Exception:
             pass
+
+    def edit_selected_user_ai_limit(self) -> None:
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showinfo("提示", "请先在列表中选中一个用户。")
+            return
+        vals = self.tree.item(sel[0], "values")
+        uid, email = int(vals[0]), vals[1]
+        cur_month = sync_app._current_ai_month()
+        with sync_app.get_db() as db:
+            u_row = db.execute("SELECT ai_monthly_limit FROM users WHERE id = ?", (uid,)).fetchone()
+            a_row = db.execute("SELECT used_count FROM ai_usage_monthly WHERE user_id = ? AND month = ?", (uid, cur_month)).fetchone()
+        cur_override = u_row["ai_monthly_limit"] if u_row else None
+        cur_used = int(a_row["used_count"]) if a_row else 0
+
+        dlg = tk.Toplevel(self)
+        dlg.title(f"调整 AI 额度 · {email}")
+        dlg.geometry("380x230")
+        dlg.resizable(False, False)
+        dlg.configure(bg=CARD)
+        dlg.transient(self)
+        dlg.grab_set()
+
+        wrap = tk.Frame(dlg, bg=CARD, padx=20, pady=16)
+        wrap.pack(fill=tk.BOTH, expand=True)
+        tk.Label(wrap, text=f"账号：{email}", font=(FONT_UI, 9, "bold"), bg=CARD, fg=FG).pack(anchor="w")
+        tk.Label(wrap, text=f"当前月份（{cur_month}）已使用：{cur_used} 次", font=(FONT_UI, 8), bg=CARD, fg=MUTED_FG).pack(anchor="w", pady=(2, 12))
+
+        tk.Label(wrap, text="自定义每月上限（留空则跟随全局默认）", font=(FONT_UI, 9), bg=CARD, fg=FG).pack(anchor="w")
+        ent = _entry(wrap, width=20)
+        if cur_override is not None:
+            ent.insert(0, str(cur_override))
+        ent.pack(fill=tk.X, ipady=5, pady=(4, 10))
+
+        var_reset = tk.BooleanVar(value=False)
+        tk.Checkbutton(
+            wrap,
+            text="同时将本月已用次数清零",
+            variable=var_reset,
+            bg=CARD,
+            fg=FG,
+            activebackground=CARD,
+            selectcolor=CARD,
+            font=(FONT_UI, 9),
+        ).pack(anchor="w")
+
+        def _apply() -> None:
+            raw = ent.get().strip()
+            next_limit: int | None
+            if not raw:
+                next_limit = None
+            else:
+                try:
+                    next_limit = int(raw)
+                    if next_limit < 0 or next_limit > 10000:
+                        raise ValueError()
+                except ValueError:
+                    messagebox.showwarning("输入无效", "请输入 0 ~ 10000 的整数，或留空跟随默认。", parent=dlg)
+                    return
+            with sync_app.get_db() as db:
+                db.execute("UPDATE users SET ai_monthly_limit = ? WHERE id = ?", (next_limit, uid))
+                if var_reset.get():
+                    db.execute(
+                        "DELETE FROM ai_usage_monthly WHERE user_id = ? AND month = ?",
+                        (uid, cur_month),
+                    )
+            self._refresh_users()
+            self._load_shared_ai_fields()
+            dlg.destroy()
+
+        foot = tk.Frame(wrap, bg=CARD)
+        foot.pack(fill=tk.X, pady=(12, 0))
+        ShadcnButton(foot, "保存", _apply, variant="primary", padx=16, pady=5).pack(side=tk.RIGHT)
+        ShadcnButton(foot, "取消", dlg.destroy, variant="outline", padx=12, pady=5).pack(side=tk.RIGHT, padx=(0, 8))
 
     def toggle_selected_user(self) -> None:
         sel = self.tree.selection()

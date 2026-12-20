@@ -114,6 +114,41 @@ class DeviceCloudSecretVault implements CloudSecretVault {
   Future<void> delete(String key) => _storage.delete(key: key);
 }
 
+class SharedAiQuota {
+  final bool enabled;
+  final bool configured;
+  final String model;
+  final String month;
+  final int used;
+  final int limit;
+  final int remaining;
+  final int totalTokens;
+
+  const SharedAiQuota({
+    required this.enabled,
+    required this.configured,
+    required this.model,
+    required this.month,
+    required this.used,
+    required this.limit,
+    required this.remaining,
+    this.totalTokens = 0,
+  });
+
+  bool get available => enabled && configured && remaining > 0;
+
+  factory SharedAiQuota.fromJson(Map<String, dynamic> j) => SharedAiQuota(
+    enabled: j['enabled'] == true,
+    configured: j['configured'] == true,
+    model: (j['model'] as String? ?? 'deepseek-flash').trim(),
+    month: (j['month'] as String? ?? '').trim(),
+    used: (j['used'] as num?)?.toInt() ?? 0,
+    limit: (j['limit'] as num?)?.toInt() ?? 10,
+    remaining: (j['remaining'] as num?)?.toInt() ?? 0,
+    totalTokens: (j['total_tokens'] as num?)?.toInt() ?? 0,
+  );
+}
+
 class CloudSyncException implements Exception {
   final String message;
   const CloudSyncException(this.message);
@@ -154,6 +189,7 @@ class CloudSyncController extends ChangeNotifier {
   DateTime? lastSyncedAt;
   int lastRevision = 0;
   String? lastError;
+  SharedAiQuota? lastSharedAiQuota;
   VoidCallback? onSettingsRestored;
 
   final Set<int> _recordedDays = <int>{};
@@ -169,6 +205,76 @@ class CloudSyncController extends ChangeNotifier {
   CloudSyncController({http.Client? client, CloudSecretVault? vault})
     : _client = client ?? http.Client(),
       _vault = vault ?? const DeviceCloudSecretVault();
+
+  bool get isAccountLoggedIn =>
+      mode == CloudSyncMode.account &&
+      _jwtToken != null &&
+      _jwtToken!.isNotEmpty;
+
+  Future<SharedAiQuota> fetchSharedAiQuota() async {
+    if (!isAccountLoggedIn) {
+      throw const CloudSyncException('请先登录云同步账号以使用每月免费 AI 额度');
+    }
+    final resp = await _client
+        .get(
+          Uri.parse('$serverUrl/api/v1/ai/quota'),
+          headers: {'Authorization': 'Bearer $_jwtToken'},
+        )
+        .timeout(const Duration(seconds: 10));
+    if (resp.statusCode != 200) {
+      throw CloudSyncException(_extractError(resp, '读取共享 AI 额度失败'));
+    }
+    final data =
+        jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+    final quota = SharedAiQuota.fromJson(data);
+    lastSharedAiQuota = quota;
+    notifyListeners();
+    return quota;
+  }
+
+  Future<Map<String, dynamic>> callSharedAiChat({
+    required List<Map<String, dynamic>> messages,
+    int maxTokens = 1600,
+    Map<String, dynamic>? thinking,
+  }) async {
+    if (!isAccountLoggedIn) {
+      throw const CloudSyncException('请先登录云同步账号以使用共享 AI 服务');
+    }
+    final payload = <String, dynamic>{
+      'messages': messages,
+      'max_tokens': maxTokens,
+      'thinking': ?thinking,
+    };
+    final resp = await _client
+        .post(
+          Uri.parse('$serverUrl/api/v1/ai/chat'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $_jwtToken',
+          },
+          body: jsonEncode(payload),
+        )
+        .timeout(const Duration(seconds: 50));
+    if (resp.statusCode != 200) {
+      throw CloudSyncException(_extractError(resp, '共享 AI 调用失败'));
+    }
+    final body =
+        jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+    final q = body['_quota'];
+    if (q is Map<String, dynamic>) {
+      lastSharedAiQuota = SharedAiQuota(
+        enabled: true,
+        configured: true,
+        model: lastSharedAiQuota?.model ?? 'deepseek-flash',
+        month: (q['month'] as String?) ?? '',
+        used: (q['used'] as num?)?.toInt() ?? 0,
+        limit: (q['limit'] as num?)?.toInt() ?? 10,
+        remaining: (q['remaining'] as num?)?.toInt() ?? 0,
+      );
+      notifyListeners();
+    }
+    return body;
+  }
 
   bool get isConnected =>
       (mode == CloudSyncMode.account &&

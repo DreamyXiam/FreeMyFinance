@@ -246,7 +246,79 @@ class SyncServerTest(unittest.TestCase):
         self.assertEqual(r_prof.json()["user"]["nickname"], "大明同学")
         self.assertEqual(r_prof.json()["user"]["avatar"], "preset:cat")
 
-        # 7. Admin Console APIs: overview, users, hot backup, registration toggle, freeze/unfreeze
+        # 7. Shared AI quota & proxy (logged-in users only, default 10/month, admin-controlled)
+        self.assertEqual(self.client.get("/api/v1/ai/quota").status_code, 401)
+        self.assertEqual(
+            self.client.post("/api/v1/ai/chat", json={"messages": [{"role": "user", "content": "hi"}]}).status_code,
+            401,
+        )
+        r_q0 = self.client.get("/api/v1/ai/quota", headers=headers3)
+        self.assertEqual(r_q0.status_code, 200)
+        self.assertEqual(r_q0.json()["limit"], 10)
+        self.assertEqual(r_q0.json()["used"], 0)
+        self.assertEqual(r_q0.json()["remaining"], 10)
+
+        # Configure shared API key encrypted in DB & enable
+        secret_api_key = "sk-shared-secret-test-key-999"
+        with sync_app.get_db() as db:
+            db.execute(
+                """
+                INSERT INTO shared_ai_config (id, enabled, encrypted_api_key, base_url, model, default_monthly_limit, updated_at)
+                VALUES (1, 1, ?, 'https://api.deepseek.com', 'deepseek-flash', 10, 1797078000)
+                ON CONFLICT(id) DO UPDATE SET
+                    enabled = 1,
+                    encrypted_api_key = excluded.encrypted_api_key,
+                    default_monthly_limit = 10
+                """,
+                (sync_app._encrypt_blob(secret_api_key),),
+            )
+        # Verify shared API key is NOT stored in plaintext in SQLite
+        self.assertNotIn(secret_api_key.encode("utf-8"), Path(os.environ["FMF_DB_PATH"]).read_bytes())
+
+        orig_forward = sync_app._forward_shared_ai_request
+        try:
+            sync_app._forward_shared_ai_request = lambda **kw: (
+                200,
+                {
+                    "choices": [{"message": {"content": "本月餐饮占比最高。"}}],
+                    "usage": {"total_tokens": 120},
+                },
+            )
+            r_chat1 = self.client.post(
+                "/api/v1/ai/chat",
+                headers=headers3,
+                json={"messages": [{"role": "user", "content": "分析"}]},
+            )
+            self.assertEqual(r_chat1.status_code, 200)
+            self.assertEqual(r_chat1.json()["_quota"]["used"], 1)
+            self.assertEqual(r_chat1.json()["_quota"]["remaining"], 9)
+
+            # Admin caps this user's monthly limit to 1 -> next call returns 429
+            with sync_app.get_db() as db:
+                uid_for_ai = db.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()["id"]
+                db.execute("UPDATE users SET ai_monthly_limit = 1 WHERE id = ?", (uid_for_ai,))
+            r_chat_blocked = self.client.post(
+                "/api/v1/ai/chat",
+                headers=headers3,
+                json={"messages": [{"role": "user", "content": "再分析"}]},
+            )
+            self.assertEqual(r_chat_blocked.status_code, 429)
+
+            # Admin raises limit to 20 -> succeeds again
+            with sync_app.get_db() as db:
+                db.execute("UPDATE users SET ai_monthly_limit = 20 WHERE id = ?", (uid_for_ai,))
+            r_chat2 = self.client.post(
+                "/api/v1/ai/chat",
+                headers=headers3,
+                json={"messages": [{"role": "user", "content": "再分析"}]},
+            )
+            self.assertEqual(r_chat2.status_code, 200)
+            self.assertEqual(r_chat2.json()["_quota"]["limit"], 20)
+            self.assertEqual(r_chat2.json()["_quota"]["used"], 2)
+        finally:
+            sync_app._forward_shared_ai_request = orig_forward
+
+        # 8. Admin Console APIs: overview, users, hot backup, registration toggle, freeze/unfreeze
         self.assertEqual(self.client.get("/api/v1/admin/overview").status_code, 401)
         r_ov = self.client.get("/api/v1/admin/overview", headers=self.admin_headers)
         self.assertEqual(r_ov.status_code, 200)

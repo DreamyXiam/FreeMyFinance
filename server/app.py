@@ -18,6 +18,7 @@ import smtplib
 import sqlite3
 import threading
 import time
+import urllib.error
 import urllib.request
 from contextlib import asynccontextmanager, contextmanager
 from email.header import Header as MimeHeader
@@ -268,6 +269,25 @@ def _init_db() -> None:
                 force_update INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL DEFAULT 0
             );
+
+            CREATE TABLE IF NOT EXISTS shared_ai_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                enabled INTEGER NOT NULL DEFAULT 0,
+                encrypted_api_key BLOB,
+                base_url TEXT NOT NULL DEFAULT 'https://api.deepseek.com',
+                model TEXT NOT NULL DEFAULT 'deepseek-flash',
+                default_monthly_limit INTEGER NOT NULL DEFAULT 10,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS ai_usage_monthly (
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                month TEXT NOT NULL,
+                used_count INTEGER NOT NULL DEFAULT 0,
+                total_tokens INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, month)
+            );
             """
         )
         existing_cols = {
@@ -281,6 +301,8 @@ def _init_db() -> None:
             db.execute("ALTER TABLE users ADD COLUMN last_login_at INTEGER")
         if "last_sync_at" not in existing_cols:
             db.execute("ALTER TABLE users ADD COLUMN last_sync_at INTEGER")
+        if "ai_monthly_limit" not in existing_cols:
+            db.execute("ALTER TABLE users ADD COLUMN ai_monthly_limit INTEGER")
 
         snap_cols = {
             row["name"] for row in db.execute("PRAGMA table_info(ledger_snapshots)").fetchall()
@@ -658,6 +680,13 @@ class AdminUserStatusRequest(BaseModel):
     disabled: bool
 
 
+class SharedAiChatRequest(BaseModel):
+    messages: list[dict[str, Any]] = Field(min_length=1, max_length=20)
+    max_tokens: int = Field(default=1200, ge=1, le=2048)
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    thinking: dict[str, Any] | None = None
+
+
 class AdminAppUpdateRequest(BaseModel):
     version: str = Field(min_length=5, max_length=20)
     download_url: str = Field(default="", max_length=500)
@@ -824,6 +853,211 @@ def health() -> dict[str, Any]:
 def get_public_app_update() -> dict[str, Any]:
     """Compact JSON (~200 bytes) direct-check endpoint for China users (avoids GitHub API)."""
     return _get_app_update_dict()
+
+
+# --- Shared AI Quota & Proxy Endpoints (Logged-in Users Only) ---
+
+_CST_TZ = dt.timezone(dt.timedelta(hours=8))
+_ai_quota_lock = threading.Lock()
+
+
+def _current_ai_month() -> str:
+    return dt.datetime.now(_CST_TZ).strftime("%Y-%m")
+
+
+def _get_shared_ai_config(*, include_key: bool = False) -> dict[str, Any]:
+    with get_db() as db:
+        row = db.execute("SELECT * FROM shared_ai_config WHERE id = 1").fetchone()
+    if not row:
+        cfg: dict[str, Any] = {
+            "enabled": False,
+            "configured": False,
+            "base_url": "https://api.deepseek.com",
+            "model": "deepseek-flash",
+            "default_monthly_limit": 10,
+            "updated_at": 0,
+        }
+        if include_key:
+            cfg["api_key"] = ""
+        return cfg
+    enc = row["encrypted_api_key"]
+    key_plain = ""
+    configured = False
+    if enc:
+        try:
+            key_plain = _decrypt_blob(bytes(enc))
+            configured = bool(key_plain.strip())
+        except Exception:
+            configured = False
+    cfg = {
+        "enabled": bool(row["enabled"]),
+        "configured": configured,
+        "base_url": str(row["base_url"] or "https://api.deepseek.com").strip().rstrip("/"),
+        "model": str(row["model"] or "deepseek-flash").strip(),
+        "default_monthly_limit": max(0, int(row["default_monthly_limit"] if row["default_monthly_limit"] is not None else 10)),
+        "updated_at": int(row["updated_at"] or 0),
+    }
+    if include_key:
+        cfg["api_key"] = key_plain.strip()
+    return cfg
+
+
+def _get_user_ai_quota(user_id: int, user_override_limit: int | None) -> dict[str, Any]:
+    cfg = _get_shared_ai_config(include_key=False)
+    month = _current_ai_month()
+    with get_db() as db:
+        u_row = db.execute(
+            "SELECT used_count, total_tokens FROM ai_usage_monthly WHERE user_id = ? AND month = ?",
+            (user_id, month),
+        ).fetchone()
+    used = int(u_row["used_count"]) if u_row else 0
+    total_tokens = int(u_row["total_tokens"]) if u_row else 0
+    limit = (
+        max(0, int(user_override_limit))
+        if user_override_limit is not None
+        else int(cfg["default_monthly_limit"])
+    )
+    remaining = max(0, limit - used)
+    return {
+        "enabled": bool(cfg["enabled"]),
+        "configured": bool(cfg["configured"]),
+        "model": cfg["model"],
+        "month": month,
+        "used": used,
+        "limit": limit,
+        "remaining": remaining,
+        "total_tokens": total_tokens,
+        "is_custom_limit": user_override_limit is not None,
+    }
+
+
+def _forward_shared_ai_request(
+    *,
+    base_url: str,
+    api_key: str,
+    payload: dict[str, Any],
+) -> tuple[int, dict[str, Any]]:
+    endpoint = f"{base_url.rstrip('/')}/chat/completions"
+    req = urllib.request.Request(
+        endpoint,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        return resp.status, json.loads(raw)
+
+
+@app.get("/api/v1/ai/quota")
+def get_my_ai_quota(user: sqlite3.Row = Depends(get_current_user)) -> dict[str, Any]:
+    override = (
+        int(user["ai_monthly_limit"])
+        if "ai_monthly_limit" in user.keys() and user["ai_monthly_limit"] is not None
+        else None
+    )
+    return _get_user_ai_quota(int(user["id"]), override)
+
+
+@app.post("/api/v1/ai/chat")
+def shared_ai_chat(
+    req: SharedAiChatRequest,
+    user: sqlite3.Row = Depends(get_current_user),
+) -> dict[str, Any]:
+    uid = int(user["id"])
+    override = (
+        int(user["ai_monthly_limit"])
+        if "ai_monthly_limit" in user.keys() and user["ai_monthly_limit"] is not None
+        else None
+    )
+    cfg = _get_shared_ai_config(include_key=True)
+    if not cfg["enabled"] or not cfg["configured"]:
+        raise HTTPException(
+            status_code=503,
+            detail="管理员暂未启用共享 AI 服务，请填入自己的 DeepSeek API Key 使用",
+        )
+    month = _current_ai_month()
+    limit = (
+        max(0, int(override))
+        if override is not None
+        else int(cfg["default_monthly_limit"])
+    )
+    with _ai_quota_lock:
+        with get_db() as db:
+            row = db.execute(
+                "SELECT used_count FROM ai_usage_monthly WHERE user_id = ? AND month = ?",
+                (uid, month),
+            ).fetchone()
+            used = int(row["used_count"]) if row else 0
+        if used >= limit:
+            raise HTTPException(
+                status_code=429,
+                detail=f"本月共享 AI 免费额度已用完（{used}/{limit} 次），可填写自己的 API Key 或联系管理员调整",
+            )
+
+    upstream_payload: dict[str, Any] = {
+        "model": cfg["model"],
+        "messages": req.messages,
+        "stream": False,
+        "max_tokens": min(req.max_tokens, 2048),
+    }
+    if req.temperature is not None:
+        upstream_payload["temperature"] = req.temperature
+    if req.thinking is not None:
+        upstream_payload["thinking"] = req.thinking
+
+    try:
+        status, body = _forward_shared_ai_request(
+            base_url=cfg["base_url"],
+            api_key=cfg["api_key"],
+            payload=upstream_payload,
+        )
+    except urllib.error.HTTPError as exc:
+        logger.warning("Shared AI upstream HTTP error %s for user=%s", exc.code, uid)
+        raise HTTPException(
+            status_code=502 if exc.code >= 500 else exc.code,
+            detail=f"共享 AI 上游调用失败（HTTP {exc.code}），本次不扣减额度",
+        ) from exc
+    except Exception as exc:
+        logger.exception("Shared AI request failed for user=%s", uid)
+        raise HTTPException(status_code=502, detail="连接共享 AI 服务失败，本次不扣减额度") from exc
+
+    if status < 200 or status >= 300:
+        raise HTTPException(status_code=502, detail="共享 AI 上游返回异常，本次不扣减额度")
+
+    usage = body.get("usage") if isinstance(body, dict) else None
+    tokens = int(usage.get("total_tokens", 0)) if isinstance(usage, dict) else 0
+    now = int(time.time())
+    with _ai_quota_lock:
+        with get_db() as db:
+            db.execute(
+                """
+                INSERT INTO ai_usage_monthly (user_id, month, used_count, total_tokens, updated_at)
+                VALUES (?, ?, 1, ?, ?)
+                ON CONFLICT(user_id, month) DO UPDATE SET
+                    used_count = used_count + 1,
+                    total_tokens = total_tokens + excluded.total_tokens,
+                    updated_at = excluded.updated_at
+                """,
+                (uid, month, max(0, tokens), now),
+            )
+            after_row = db.execute(
+                "SELECT used_count FROM ai_usage_monthly WHERE user_id = ? AND month = ?",
+                (uid, month),
+            ).fetchone()
+            new_used = int(after_row["used_count"]) if after_row else used + 1
+
+    body["_quota"] = {
+        "month": month,
+        "used": new_used,
+        "limit": limit,
+        "remaining": max(0, limit - new_used),
+    }
+    logger.info("Shared AI call user=%s month=%s used=%s/%s tokens=%s", uid, month, new_used, limit, tokens)
+    return body
 
 
 # --- Client Auth & Account Lifecycle ---

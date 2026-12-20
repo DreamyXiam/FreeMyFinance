@@ -7,6 +7,7 @@ import 'ai_history_page.dart';
 import 'ai_prompts.dart';
 import 'ai_settings.dart';
 import 'be_ui.dart';
+import 'cloud_sync.dart';
 import 'ledger.dart';
 import 'reports.dart';
 
@@ -18,6 +19,7 @@ class AiAnalysisPanel extends StatefulWidget {
   final String currency;
   final bool singleAccount;
   final AiKeyStore? keyStore;
+  final CloudSyncController? cloudSync;
   final AiAnalysisService Function()? serviceFactory;
   const AiAnalysisPanel({
     super.key,
@@ -28,6 +30,7 @@ class AiAnalysisPanel extends StatefulWidget {
     required this.currency,
     required this.singleAccount,
     this.keyStore,
+    this.cloudSync,
     this.serviceFactory,
   });
   @override
@@ -43,24 +46,45 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
     final service = widget.serviceFactory?.call() ?? AiAnalysisService();
     try {
       final key = await keyStore.read();
-      if (!mounted) return;
-      if (key == null || key.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('请先在设置中填写 DeepSeek API Key'),
-            action: SnackBarAction(
-              label: '去设置',
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute<void>(
-                  builder: (_) => AiSettingsPage(ledger: widget.ledger),
+      final hasOwnKey = key != null && key.isNotEmpty;
+      final cloudSync = widget.cloudSync;
+      SharedAiQuota? sharedQuota;
+      var useSharedProxy = false;
+
+      if (!hasOwnKey) {
+        if (cloudSync != null && cloudSync.isAccountLoggedIn) {
+          try {
+            sharedQuota = await cloudSync.fetchSharedAiQuota();
+            if (sharedQuota.available) {
+              useSharedProxy = true;
+            }
+          } catch (_) {
+            // Fall through to helpful prompt below.
+          }
+        }
+        if (!mounted) return;
+        if (!useSharedProxy) {
+          final msg = sharedQuota != null && sharedQuota.enabled && sharedQuota.configured
+              ? '本月共享免费 AI 额度已用完（${sharedQuota.used}/${sharedQuota.limit} 次），可填入自己的 API Key 继续使用'
+              : '请先登录云账号领取每月免费 AI 额度，或在设置中填写自己的 DeepSeek API Key';
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(msg),
+              action: SnackBarAction(
+                label: '去设置',
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (_) => AiSettingsPage(ledger: widget.ledger),
+                  ),
                 ),
               ),
             ),
-          ),
-        );
-        return;
+          );
+          return;
+        }
       }
+      if (!mounted) return;
       final summary = service.summary(
         report: widget.report,
         year: widget.year,
@@ -83,9 +107,11 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        '将向 DeepSeek 发送当前筛选范围的收支及分类汇总。不会发送账户名称、卡号、备注或逐笔账单；调用可能产生 API 费用。',
-                        style: TextStyle(fontSize: 12.5, height: 1.4),
+                      Text(
+                        useSharedProxy && sharedQuota != null
+                            ? '将使用云端共享免费额度（本月剩余 ${sharedQuota.remaining}/${sharedQuota.limit} 次），仅发送收支与分类汇总，不会发送账户名称、卡号或逐笔账单。'
+                            : '将向 DeepSeek 发送当前筛选范围的收支及分类汇总。不会发送账户名称、卡号、备注或逐笔账单；调用可能产生 API 费用。',
+                        style: const TextStyle(fontSize: 12.5, height: 1.4),
                       ),
                       const SizedBox(height: 12),
                       Wrap(
@@ -153,11 +179,17 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
         busy = true;
         result = null;
       });
-      final answer = await service.analyze(
-        apiKey: key,
-        summary: summary,
-        prompt: confirmedPrompt,
-      );
+      final answer = useSharedProxy && cloudSync != null
+          ? await service.analyzeViaSharedProxy(
+              cloudSync: cloudSync,
+              summary: summary,
+              prompt: confirmedPrompt,
+            )
+          : await service.analyze(
+              apiKey: key!,
+              summary: summary,
+              prompt: confirmedPrompt,
+            );
       if (!mounted) return;
       setState(() => result = answer);
       try {

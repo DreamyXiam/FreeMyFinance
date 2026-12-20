@@ -1844,7 +1844,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             else
               const SizedBox.shrink(),
             if (visitedTabs.contains(2))
-              ReportView(ledger: ledger)
+              ReportView(ledger: ledger, cloudSync: _cloudSync)
             else
               const SizedBox.shrink(),
           ],
@@ -2617,7 +2617,8 @@ class _EntryFormState extends State<EntryForm> {
 
 class ReportView extends StatefulWidget {
   final Ledger ledger;
-  const ReportView({super.key, required this.ledger});
+  final CloudSyncController? cloudSync;
+  const ReportView({super.key, required this.ledger, this.cloudSync});
   @override
   State<ReportView> createState() => _ReportViewState();
 }
@@ -3192,6 +3193,7 @@ class _ReportViewState extends State<ReportView> {
         AiAnalysisPanel(
           key: ValueKey('ai-$year-$month-$currency-$selectedAccount'),
           ledger: widget.ledger,
+          cloudSync: widget.cloudSync,
           report: r,
           year: year,
           month: month == 0 ? null : month,
