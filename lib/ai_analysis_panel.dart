@@ -43,6 +43,39 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
   late final keyStore = widget.keyStore ?? const AiKeyStore();
   bool busy = false;
   String? result;
+  Set<String> _ignoredCategories = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _loadIgnoredCategories().then((loaded) {
+      if (mounted && loaded.isNotEmpty) {
+        setState(() => _ignoredCategories = loaded);
+      }
+    });
+  }
+
+  List<String> _availableCategories() {
+    final names = <String>{
+      ...widget.report.categories.keys,
+      ..._ignoredCategories.where(widget.report.categories.containsKey),
+    };
+    if (names.isEmpty) {
+      names.addAll(widget.ledger.expenseCategories);
+    }
+    return names.toList();
+  }
+
+  Future<void> _toggleIgnoredCategory(String category) async {
+    final next = Set<String>.from(_ignoredCategories);
+    if (next.contains(category)) {
+      next.remove(category);
+    } else {
+      next.add(category);
+    }
+    setState(() => _ignoredCategories = next);
+    await _saveIgnoredCategories(next);
+  }
 
   Future<Set<String>> _loadIgnoredCategories() async {
     try {
@@ -105,10 +138,8 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
         }
       }
       if (!mounted) return;
-      final savedIgnored = await _loadIgnoredCategories();
-      if (!mounted) return;
-      final selectedIgnored = Set<String>.from(savedIgnored);
-      final categoryNames = widget.report.categories.keys.toList();
+      final selectedIgnored = Set<String>.from(_ignoredCategories);
+      final categoryNames = _availableCategories();
       final promptCtrl = TextEditingController(text: widget.ledger.aiPrompt);
       ({String prompt, Set<String> ignored})? confirmed;
       try {
@@ -264,19 +295,23 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
       }
       if (!mounted || confirmed == null) return;
       final confirmedPrompt = confirmed.prompt;
+      final confirmedIgnored = confirmed.ignored;
       if (confirmedPrompt.isEmpty) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(const SnackBar(content: Text('请填写分析提示词')));
         return;
       }
-      await _saveIgnoredCategories(confirmed.ignored);
+      await _saveIgnoredCategories(confirmedIgnored);
+      if (mounted) {
+        setState(() => _ignoredCategories = Set<String>.from(confirmedIgnored));
+      }
       final summary = service.summary(
         report: widget.report,
         year: widget.year,
         month: widget.month,
         currency: widget.currency,
-        ignoredCategories: confirmed.ignored,
+        ignoredCategories: confirmedIgnored,
       );
       final summaryText = jsonEncode(summary);
       setState(() {
@@ -339,6 +374,10 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
   Widget build(BuildContext context) {
     final c = BeColors.of(context);
     final preset = matchBuiltInAiPrompt(widget.ledger.aiPrompt);
+    final availableCats = _availableCategories();
+    final activeIgnoredCount = availableCats
+        .where(_ignoredCategories.contains)
+        .length;
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
@@ -398,6 +437,70 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
               ),
             ],
           ),
+          if (availableCats.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Icon(
+                  Icons.filter_alt_off_outlined,
+                  size: 15,
+                  color: activeIgnoredCount > 0 ? c.accent : c.muted,
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    activeIgnoredCount > 0
+                        ? '忽略分类（已排除 $activeIgnoredCount 项）'
+                        : '忽略分类（点击排除不计入分析）',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: activeIgnoredCount > 0 ? c.accent : c.muted,
+                    ),
+                  ),
+                ),
+                if (activeIgnoredCount > 0)
+                  TextButton(
+                    onPressed: () async {
+                      setState(() => _ignoredCategories = {});
+                      await _saveIgnoredCategories({});
+                    },
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 0,
+                      ),
+                      minimumSize: const Size(0, 26),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: const Text('清空', style: TextStyle(fontSize: 11.5)),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final cat in availableCats)
+                  FilterChip(
+                    label: Text(
+                      cat,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        decoration: _ignoredCategories.contains(cat)
+                            ? TextDecoration.lineThrough
+                            : null,
+                      ),
+                    ),
+                    selected: _ignoredCategories.contains(cat),
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    onSelected: (_) => _toggleIgnoredCategory(cat),
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: 10),
           Row(
             children: [
