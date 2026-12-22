@@ -12,7 +12,11 @@ void main() {
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.resetPhysicalSize);
       addTearDown(t.view.resetDevicePixelRatio);
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        'last_seen_app_version_v1': '99.0.0',
+        'has_seen_initial_auth_v1': true,
+        'onboarding_never_show_v1': true,
+      });
       final l = await Ledger.load();
       await l.addAccount(Account(id: 'a', name: '人民币', openingCents: 10000));
       await l.addAccount(

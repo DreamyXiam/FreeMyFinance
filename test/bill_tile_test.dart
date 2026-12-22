@@ -11,7 +11,11 @@ void main() {
   testWidgets(
     'EntryTile uses edit pen icon and supports right-to-left swipe delete',
     (tester) async {
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        'last_seen_app_version_v1': '99.0.0',
+        'has_seen_initial_auth_v1': true,
+        'onboarding_never_show_v1': true,
+      });
       final ledger = await Ledger.load();
       await ledger.addAccount(Account(id: 'a1', name: '现金', openingCents: 0));
       final entry = Entry(
@@ -113,7 +117,11 @@ void main() {
   testWidgets(
     'Accounts tab uses edit pen, supports reorderAccount, and swipe-to-delete',
     (tester) async {
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        'last_seen_app_version_v1': '99.0.0',
+        'has_seen_initial_auth_v1': true,
+        'onboarding_never_show_v1': true,
+      });
       final ledger = await Ledger.load();
       await ledger.addAccount(Account(id: 'a1', name: '招商储蓄卡', openingCents: 10000));
       await ledger.addAccount(Account(id: 'a2', name: '微信零钱', openingCents: 5000));

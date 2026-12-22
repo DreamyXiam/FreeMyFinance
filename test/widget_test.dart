@@ -6,7 +6,11 @@ import 'package:free_my_finance/ledger.dart';
 
 void main() {
   testWidgets('create account and expense updates the balance', (tester) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'last_seen_app_version_v1': '99.0.0',
+      'has_seen_initial_auth_v1': true,
+      'onboarding_never_show_v1': true,
+    });
     await tester.pumpWidget(const FinanceApp());
     await tester.pumpAndSettle();
     expect(find.textContaining('${DateTime.now().year}/'), findsWidgets);

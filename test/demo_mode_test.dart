@@ -9,7 +9,11 @@ import 'package:free_my_finance/main.dart';
 
 void main() {
   test('createDemoLedger is strictly in-memory and never touches SharedPreferences', () async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'last_seen_app_version_v1': '99.0.0',
+      'has_seen_initial_auth_v1': true,
+      'onboarding_never_show_v1': true,
+    });
     final real = await Ledger.load();
     await real.addAccount(Account(id: 'real-1', name: '真实账户', openingCents: 50000));
 
@@ -45,7 +49,11 @@ void main() {
   });
 
   testWidgets('entering and exiting demo mode preserves real ledger data', (tester) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'last_seen_app_version_v1': '99.0.0',
+      'has_seen_initial_auth_v1': true,
+      'onboarding_never_show_v1': true,
+    });
     final real = await Ledger.load();
     await real.addAccount(Account(id: 'real-1', name: '我的真实金库', openingCents: 123400));
 
@@ -65,6 +73,8 @@ void main() {
       250,
       scrollable: find.byType(Scrollable).last,
     );
+    await Scrollable.ensureVisible(tester.element(find.text('演示模式')));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('演示模式'));
     await tester.pumpAndSettle();
 
