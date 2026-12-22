@@ -7,6 +7,7 @@ import 'cloud_sync.dart';
 import 'launcher_icon_switcher.dart';
 import 'ledger.dart';
 import 'theme_controller.dart';
+import 'trash_page.dart';
 import 'update_checker.dart';
 import 'user_avatar.dart';
 
@@ -215,6 +216,14 @@ class MyPage extends StatelessWidget {
               iconFg: const Color(0xFF0284C7),
               title: '导出未加密备份',
               subtitle: '导出通用 JSON 完整账本文件',
+            ),
+            _MyMenuItem(
+              id: 'trash',
+              icon: Icons.restore_from_trash_outlined,
+              iconBg: const Color(0xFFFFECE8),
+              iconFg: const Color(0xFFE0533C),
+              title: '误删账单恢复',
+              subtitle: '查看并一键恢复最近删除的账单（保留 50 笔）',
             ),
             _MyMenuItem(
               id: 'import',
@@ -568,6 +577,12 @@ class MyPage extends StatelessWidget {
                   Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => const ChangelogPage(),
+                    ),
+                  );
+                } else if (items[i].id == 'trash') {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => TrashPage(ledger: ledger),
                     ),
                   );
                 } else {

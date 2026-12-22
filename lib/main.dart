@@ -1,9 +1,10 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -331,6 +332,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _refreshPendingCaptures();
       _consumePendingNotificationAction();
       _consumeSharedImage();
+      _setupIosQuickActions();
       _runStartupExperience();
       maybeAutoTriggerChristmas2026(context);
     });
@@ -504,6 +506,36 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (themeCtrl != null) {
       _cloudSync.attachThemeController(themeCtrl);
     }
+  }
+
+  static const _iosQuickActionChannel = MethodChannel(
+    'org.freemyfinance.free_my_finance/ios_quick_action',
+  );
+
+  Future<void> _setupIosQuickActions() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
+    _iosQuickActionChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onQuickAction' && call.arguments == 'scan') {
+        _openQuickScanPage();
+      }
+    });
+    try {
+      final pending = await _iosQuickActionChannel.invokeMethod<String>(
+        'consumePendingAction',
+      );
+      if (pending == 'scan' && mounted) {
+        _openQuickScanPage();
+      }
+    } catch (_) {}
+  }
+
+  void _openQuickScanPage() {
+    if (!mounted) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AutoCapturePage(ledger: ledger),
+      ),
+    );
   }
 
   Future<void> _consumeSharedImage() async {

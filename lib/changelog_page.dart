@@ -20,9 +20,22 @@ class ReleaseHistoryEntry {
 
 const List<ReleaseHistoryEntry> releaseHistoryEntries = [
   ReleaseHistoryEntry(
-    version: '1.1.1',
+    version: '1.1.2',
     date: '2026-12-20',
     tag: '当前版本',
+    markdown: '''### 翻转手机快捷记账与自动记账增强
+- **翻转手势识别（Android 11+）**：在微信 / 支付宝账单页 **`正面 → 反面 → 正面`** 翻转手机，短震动并触发无障碍截屏 + 本地离线 OCR 识别账单
+- **横幅弹窗提醒**：升级自动记账通知为高优先级悬浮弹窗（`IMPORTANCE_HIGH`），支持一键「编辑详情 / 直接记账」
+- **账户智能匹配与查重**：微信 `零钱` 自动匹配微信账户、`银行卡(XXXX)` 按尾号严格匹配（无对应账户留空手动选）；自动跨通道查重（秒级识别与翻转 OCR 不再重复入队）
+- **备注提取增强**：支持提取左上角商户名与商品说明写入备注
+
+### 误删账单恢复
+- **新增「我的 → 数据备份与安全 → 误删账单恢复」**：自动保留最近删除的最多 50 笔账单，支持一键恢复或清空''',
+  ),
+  ReleaseHistoryEntry(
+    version: '1.1.1',
+    date: '2026-12-20',
+    tag: '',
     markdown: '''- 修复已知问题''',
   ),
   ReleaseHistoryEntry(

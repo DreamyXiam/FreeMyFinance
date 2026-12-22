@@ -318,6 +318,19 @@ class MainActivity : FlutterFragmentActivity() {
                         AutoCaptureStore.setEnabled(applicationContext, enabled)
                         result.success(null)
                     }
+                    "isFlipOcrSupported" -> result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                    "isFlipOcrEnabled" -> result.success(AutoCaptureStore.isFlipOcrEnabled(applicationContext))
+                    "setFlipOcrEnabled" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        AutoCaptureStore.setFlipOcrEnabled(applicationContext, enabled)
+                        result.success(null)
+                    }
+                    "isFlipOcrPaymentAppsOnly" -> result.success(AutoCaptureStore.isFlipOcrPaymentAppsOnly(applicationContext))
+                    "setFlipOcrPaymentAppsOnly" -> {
+                        val only = call.argument<Boolean>("onlyPaymentApps") ?: true
+                        AutoCaptureStore.setFlipOcrPaymentAppsOnly(applicationContext, only)
+                        result.success(null)
+                    }
                     "getPendingCaptures" -> result.success(AutoCaptureStore.listPending(applicationContext))
                     "removePendingCapture" -> {
                         val id = call.argument<String>("id") ?: throw IllegalArgumentException("Missing capture ID")

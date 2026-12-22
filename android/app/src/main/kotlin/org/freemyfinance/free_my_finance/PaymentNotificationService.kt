@@ -18,6 +18,8 @@ import java.util.UUID
 object AutoCaptureStore {
     private const val PREFS_NAME = "freemyfinance_auto_capture"
     private const val KEY_ENABLED = "enabled"
+    private const val KEY_FLIP_OCR_ENABLED = "flip_ocr_enabled"
+    private const val KEY_FLIP_OCR_ONLY_PAYMENT_APPS = "flip_ocr_only_payment_apps"
     private const val KEY_PENDING = "pending_items"
     private const val KEY_LOGS = "debug_logs"
     private const val KEY_SEEN = "seen_fingerprints"
@@ -36,6 +38,24 @@ object AutoCaptureStore {
     @Synchronized
     fun setEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
+    }
+
+    @Synchronized
+    fun isFlipOcrEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_FLIP_OCR_ENABLED, false)
+
+    @Synchronized
+    fun setFlipOcrEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_FLIP_OCR_ENABLED, enabled).apply()
+    }
+
+    @Synchronized
+    fun isFlipOcrPaymentAppsOnly(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_FLIP_OCR_ONLY_PAYMENT_APPS, true)
+
+    @Synchronized
+    fun setFlipOcrPaymentAppsOnly(context: Context, onlyPaymentApps: Boolean) {
+        prefs(context).edit().putBoolean(KEY_FLIP_OCR_ONLY_PAYMENT_APPS, onlyPaymentApps).apply()
     }
 
     @Synchronized
@@ -70,7 +90,9 @@ object AutoCaptureStore {
         text: String,
         postTime: Long,
         dedupeKey: String = "",
-        billTime: Long = postTime
+        billTime: Long = postTime,
+        amount: String = "",
+        isIncome: Boolean? = null,
     ): JSONObject? {
         val raw = prefs(context).getString(KEY_PENDING, "[]") ?: "[]"
         val array = try {
@@ -78,10 +100,32 @@ object AutoCaptureStore {
         } catch (_: Exception) {
             JSONArray()
         }
+        val normalizedAmount = amount.trim().replace(",", "").ifEmpty {
+            Regex("""(?:¥|￥)\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)""")
+                .find("$title $text")
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.replace(",", "")
+                .orEmpty()
+        }
+        val semanticTime = if (billTime > 0L) billTime else postTime
+        val minuteBucket = semanticTime / 60_000L
         val effectiveKey = dedupeKey.ifEmpty { "$packageName|$title|$text" }
         // Persistent deduplication for explicit bill fingerprints (same merchant + amount + billTime).
         if (dedupeKey.isNotEmpty() && isSeenFingerprint(context, effectiveKey)) {
             return null
+        }
+        // Persistent semantic deduplication across instant capture and flip OCR (+/- 1 minute bucket).
+        if (normalizedAmount.isNotEmpty()) {
+            val incTag = isIncome?.toString() ?: "any"
+            for (offset in -1L..1L) {
+                if (isSeenFingerprint(context, "SEM|$packageName|$incTag|$normalizedAmount|${minuteBucket + offset}")) {
+                    return null
+                }
+                if (isIncome != null && isSeenFingerprint(context, "SEM|$packageName|any|$normalizedAmount|${minuteBucket + offset}")) {
+                    return null
+                }
+            }
         }
         for (i in 0 until array.length()) {
             val existing = array.optJSONObject(i) ?: continue
@@ -90,6 +134,21 @@ object AutoCaptureStore {
             }
             val withinWindow = kotlin.math.abs(postTime - existing.optLong("postTime")) <= DEDUPE_WINDOW_MS
             if (existingKey == effectiveKey && withinWindow) return null
+
+            // Semantic match: same app, same amount, same direction (when known) within 2 minutes.
+            if (normalizedAmount.isNotEmpty() &&
+                existing.optString("packageName") == packageName &&
+                existing.optString("amount") == normalizedAmount
+            ) {
+                val existingInc = existing.optString("isIncome")
+                val sameDirection = isIncome == null || existingInc.isEmpty() || existingInc == isIncome.toString()
+                val existingBillTime = existing.optLong("billTime", existing.optLong("postTime"))
+                val closeBillTime = kotlin.math.abs(semanticTime - existingBillTime) <= 120_000L
+                val closePostTime = kotlin.math.abs(postTime - existing.optLong("postTime")) <= 120_000L
+                if (sameDirection && (closeBillTime || closePostTime)) {
+                    return null
+                }
+            }
         }
 
         val item = JSONObject().apply {
@@ -99,6 +158,8 @@ object AutoCaptureStore {
             put("text", text)
             put("postTime", postTime)
             put("billTime", billTime)
+            put("amount", normalizedAmount)
+            put("isIncome", isIncome?.toString() ?: "")
             put("dedupeKey", effectiveKey)
         }
 
@@ -111,6 +172,10 @@ object AutoCaptureStore {
         prefs(context).edit().putString(KEY_PENDING, next.toString()).apply()
         if (dedupeKey.isNotEmpty()) {
             recordSeenFingerprint(context, effectiveKey)
+        }
+        if (normalizedAmount.isNotEmpty()) {
+            val incTag = isIncome?.toString() ?: "any"
+            recordSeenFingerprint(context, "SEM|$packageName|$incTag|$normalizedAmount|$minuteBucket")
         }
         return item
     }
@@ -272,7 +337,8 @@ class PaymentNotificationService : NotificationListenerService() {
 
 object AutoCaptureNotifier {
     private const val WECHAT_PACKAGE = "com.tencent.mm"
-    private const val CHANNEL_ID = "auto_capture_channel"
+    private const val CHANNEL_ID = "auto_capture_popup_channel"
+    private const val LEGACY_CHANNEL_ID = "auto_capture_channel"
     const val NOTIFICATION_ID = 702
     const val EXTRA_ACTION = "auto_capture_action"
     const val EXTRA_CAPTURE_ID = "auto_capture_id"
@@ -292,12 +358,21 @@ object AutoCaptureNotifier {
         }
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                manager.deleteNotificationChannel(LEGACY_CHANNEL_ID)
+            } catch (_: Exception) {
+                // Ignore if legacy channel doesn't exist.
+            }
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "自动记账捕获",
+                "自动记账弹窗提醒",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "检测到微信或支付宝支付时提醒确认入账"
+                description = "检测到微信或支付宝支付时以横幅弹窗提醒确认入账"
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0L, 120L, 80L, 120L)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setShowBadge(true)
             }
             manager.createNotificationChannel(channel)
         }
@@ -326,6 +401,8 @@ object AutoCaptureNotifier {
         } else {
             @Suppress("DEPRECATION")
             Notification.Builder(context)
+                .setPriority(Notification.PRIORITY_HIGH)
+                .setDefaults(Notification.DEFAULT_ALL)
         }
 
         @Suppress("DEPRECATION")
@@ -334,12 +411,20 @@ object AutoCaptureNotifier {
             .setContentTitle("检测到$sourceLabel 账单")
             .setContentText(preview)
             .setStyle(Notification.BigTextStyle().bigText(preview))
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setTicker("检测到$sourceLabel 账单：$preview")
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
+            .setOnlyAlertOnce(false)
             .setAutoCancel(true)
             .setContentIntent(openIntent)
             .addAction(0, "编辑详情", editIntent)
             .addAction(0, "直接记账", confirmIntent)
             .build()
 
+        // Cancel first so Flyme/Android reliably re-triggers the heads-up banner.
+        manager.cancel(NOTIFICATION_ID)
         manager.notify(NOTIFICATION_ID, notification)
     }
 }

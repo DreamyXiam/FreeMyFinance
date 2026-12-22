@@ -34,6 +34,21 @@ class _FakeAutoCaptureBridge extends AutoCaptureBridge {
   Future<void> setEnabled(bool value) async => enabled = value;
 
   @override
+  Future<bool> isFlipOcrSupported() async => true;
+
+  @override
+  Future<bool> isFlipOcrEnabled() async => false;
+
+  @override
+  Future<void> setFlipOcrEnabled(bool value) async {}
+
+  @override
+  Future<bool> isFlipOcrPaymentAppsOnly() async => true;
+
+  @override
+  Future<void> setFlipOcrPaymentAppsOnly(bool value) async {}
+
+  @override
   Future<List<RawCapturedNotification>> getPendingRaw() async =>
       List.unmodifiable(queue);
 
@@ -205,6 +220,51 @@ void main() {
     expect(historySuggested.matchedRule, isTrue);
     expect(historySuggested.category, '咖啡');
     expect(historySuggested.accountId, 'cc');
+  });
+
+  test('matches WeChat 零钱 and bank card tail strictly or leaves null for manual selection', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = CaptureRuleStore();
+    final ledger = await Ledger.load();
+    await ledger.addAccount(Account(id: 'cash', name: '现金', openingCents: 1000));
+    await ledger.addAccount(Account(id: 'cmb', name: '招行储蓄卡', lastFour: '7890', openingCents: 1000));
+
+    final lingqianPayment = PaymentNotificationParser.parse(
+      RawCapturedNotification(
+        id: 'lq-1',
+        packageName: 'com.tencent.mm',
+        title: '微信支付',
+        text: '微信支付：向便利店付款¥12.00（零钱）',
+        postTime: DateTime(2026, 12, 20, 12, 0),
+      ),
+    )!;
+    // No 微信 account yet -> must be null so user picks manually.
+    expect(store.suggest(lingqianPayment, ledger, const {}).accountId, isNull);
+
+    await ledger.addAccount(Account(id: 'wx', name: '微信钱包', openingCents: 1000));
+    expect(store.suggest(lingqianPayment, ledger, const {}).accountId, 'wx');
+
+    final cmbPayment = PaymentNotificationParser.parse(
+      RawCapturedNotification(
+        id: 'cmb-1',
+        packageName: 'com.tencent.mm',
+        title: '微信支付',
+        text: '微信支付：向超市付款¥88.00（招商银行储蓄卡(7890)）',
+        postTime: DateTime(2026, 12, 20, 12, 5),
+      ),
+    )!;
+    expect(store.suggest(cmbPayment, ledger, const {}).accountId, 'cmb');
+
+    final unknownCardPayment = PaymentNotificationParser.parse(
+      RawCapturedNotification(
+        id: 'icbc-1',
+        packageName: 'com.tencent.mm',
+        title: '微信支付',
+        text: '微信支付：向超市付款¥55.00（工商银行信用卡(4321)）',
+        postTime: DateTime(2026, 12, 20, 12, 10),
+      ),
+    )!;
+    expect(store.suggest(unknownCardPayment, ledger, const {}).accountId, isNull);
   });
 
   testWidgets('AutoCapturePage confirms pending capture into ledger and learns rule', (t) async {

@@ -555,11 +555,50 @@ class CaptureRuleStore {
 
   static String? _matchAccount(ParsedPayment payment, List<Account> accounts) {
     if (accounts.isEmpty) return null;
-    final method = payment.paymentMethod.toLowerCase();
+    final rawMethod = payment.paymentMethod.trim();
+    final method = rawMethod.toLowerCase();
     final source = payment.source.label.toLowerCase();
+
+    // 1. Bank card with optional 4-digit tail: strictly match that card or return null for manual selection.
+    final tailMatch = RegExp(r'(?:[（(]|尾号\s*)(\d{4})(?:[）)])?').firstMatch(rawMethod);
+    final isBankCard =
+        RegExp(r'信用卡|储蓄卡|借记卡|银行卡').hasMatch(rawMethod) ||
+        tailMatch != null;
+    if (isBankCard) {
+      final tail = tailMatch?.group(1);
+      if (tail != null) {
+        for (final a in accounts) {
+          if (a.lastFour.trim() == tail || a.name.contains(tail)) {
+            return a.id;
+          }
+        }
+      }
+      for (final a in accounts) {
+        final name = a.name.toLowerCase();
+        if (method.isNotEmpty &&
+            (name.contains(method) || method.contains(name))) {
+          return a.id;
+        }
+      }
+      return null;
+    }
+
+    // 2. WeChat 零钱 / 零钱通: match account named 微信 or 零钱; otherwise let user choose manually.
+    if (method.contains('零钱')) {
+      for (final a in accounts) {
+        final name = a.name.toLowerCase();
+        if (name.contains('微信') || name.contains('零钱')) {
+          return a.id;
+        }
+      }
+      return null;
+    }
+
+    // 3. Other payment methods (e.g. 花呗, 余额宝) or fallback to source name.
     for (final a in accounts) {
       final name = a.name.toLowerCase();
-      if (method.isNotEmpty && (name.contains(method) || method.contains(name))) {
+      if (method.isNotEmpty &&
+          (name.contains(method) || method.contains(name))) {
         return a.id;
       }
     }
@@ -708,6 +747,46 @@ class AutoCaptureBridge {
   Future<void> setEnabled(bool enabled) async {
     if (!isSupported) return;
     await channel.invokeMethod<void>('setEnabled', {'enabled': enabled});
+  }
+
+  Future<bool> isFlipOcrSupported() async {
+    if (!isSupported) return false;
+    try {
+      return await channel.invokeMethod<bool>('isFlipOcrSupported') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> isFlipOcrEnabled() async {
+    if (!isSupported) return false;
+    try {
+      return await channel.invokeMethod<bool>('isFlipOcrEnabled') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> setFlipOcrEnabled(bool enabled) async {
+    if (!isSupported) return;
+    await channel.invokeMethod<void>('setFlipOcrEnabled', {'enabled': enabled});
+  }
+
+  Future<bool> isFlipOcrPaymentAppsOnly() async {
+    if (!isSupported) return true;
+    try {
+      return await channel.invokeMethod<bool>('isFlipOcrPaymentAppsOnly') ??
+          true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<void> setFlipOcrPaymentAppsOnly(bool onlyPaymentApps) async {
+    if (!isSupported) return;
+    await channel.invokeMethod<void>('setFlipOcrPaymentAppsOnly', {
+      'onlyPaymentApps': onlyPaymentApps,
+    });
   }
 
   Future<List<RawCapturedNotification>> getPendingRaw() async {

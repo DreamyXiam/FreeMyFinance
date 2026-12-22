@@ -1300,16 +1300,29 @@ class Ledger extends ChangeNotifier {
     final matches = entries.where((e) => e.id == id);
     if (matches.isEmpty) return;
     final transferId = matches.first.transferId;
-    await _commit(
-      [...accounts],
-      entries
-          .where(
-            (e) =>
-                e.id != id &&
-                (transferId.isEmpty || e.transferId != transferId),
-          )
-          .toList(),
-    );
+    final removed = entries
+        .where(
+          (e) =>
+              e.id == id ||
+              (transferId.isNotEmpty && e.transferId == transferId),
+        )
+        .toList();
+    final remaining = entries
+        .where(
+          (e) =>
+              e.id != id &&
+              (transferId.isEmpty || e.transferId != transferId),
+        )
+        .toList();
+    await _commit([...accounts], remaining);
+    await DeletedEntryStore.pushAll(removed);
+  }
+
+  Future<void> restoreDeletedEntry(Entry entry) async {
+    if (!entries.any((e) => e.id == entry.id)) {
+      await addEntry(entry);
+    }
+    await DeletedEntryStore.remove(entry.id);
   }
 
   int balance(String id) =>
@@ -1334,4 +1347,60 @@ class Ledger extends ChangeNotifier {
       _sum(month, true, currency);
   int expenseFor(DateTime month, {String currency = 'CNY'}) =>
       _sum(month, false, currency);
+}
+
+class DeletedEntryStore {
+  static const _prefKey = 'deleted_entries_trash_v1';
+  static const _maxItems = 50;
+
+  static Future<List<Entry>> load() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_prefKey);
+      if (raw == null || raw.isEmpty) return const [];
+      final decoded = jsonDecode(raw) as List<dynamic>;
+      return decoded
+          .whereType<Map<String, dynamic>>()
+          .map(Entry.fromJson)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static Future<void> pushAll(List<Entry> items) async {
+    if (items.isEmpty) return;
+    try {
+      final current = await load();
+      final removedIds = items.map((e) => e.id).toSet();
+      final next = <Entry>[
+        ...items,
+        ...current.where((e) => !removedIds.contains(e.id)),
+      ].take(_maxItems).toList();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _prefKey,
+        jsonEncode(next.map((e) => e.toJson()).toList()),
+      );
+    } catch (_) {}
+  }
+
+  static Future<void> remove(String id) async {
+    try {
+      final current = await load();
+      final next = current.where((e) => e.id != id).toList();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _prefKey,
+        jsonEncode(next.map((e) => e.toJson()).toList()),
+      );
+    } catch (_) {}
+  }
+
+  static Future<void> clear() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_prefKey);
+    } catch (_) {}
+  }
 }

@@ -42,6 +42,9 @@ class _AutoCapturePageState extends State<AutoCapturePage>
   bool _accessibilityGranted = false;
   bool _postNotificationGranted = true;
   bool _enabled = false;
+  bool _flipOcrSupported = false;
+  bool _flipOcrEnabled = false;
+  bool _flipOcrPaymentAppsOnly = true;
   bool _handledInitialEdit = false;
   bool _handledInitialImage = false;
   bool _recognizingOcr = false;
@@ -80,6 +83,9 @@ class _AutoCapturePageState extends State<AutoCapturePage>
     final accessibility = await _bridge.isAccessibilityGranted();
     final postNotif = await _bridge.isPostNotificationGranted();
     final enabled = await _bridge.isEnabled();
+    final flipSupported = await _bridge.isFlipOcrSupported();
+    final flipEnabled = await _bridge.isFlipOcrEnabled();
+    final flipPaymentOnly = await _bridge.isFlipOcrPaymentAppsOnly();
     final payments = await _bridge.getPendingPayments();
     final uniquePayments = <ParsedPayment>[];
     for (final p in payments) {
@@ -101,6 +107,9 @@ class _AutoCapturePageState extends State<AutoCapturePage>
       _accessibilityGranted = accessibility;
       _postNotificationGranted = postNotif;
       _enabled = enabled;
+      _flipOcrSupported = flipSupported;
+      _flipOcrEnabled = flipEnabled;
+      _flipOcrPaymentAppsOnly = flipPaymentOnly;
       _engine = storedEngine;
       _rules = rules;
       _debugLogs = logs;
@@ -802,6 +811,22 @@ class _AutoCapturePageState extends State<AutoCapturePage>
       '${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')} '
       '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
+  Future<void> _toggleFlipOcr(bool next) async {
+    if (next && !_accessibilityGranted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请先开启「无障碍服务（支付页识别）」以支持翻转截屏 OCR')),
+      );
+      return;
+    }
+    await _bridge.setFlipOcrEnabled(next);
+    if (mounted) setState(() => _flipOcrEnabled = next);
+  }
+
+  Future<void> _toggleFlipOcrPaymentAppsOnly(bool next) async {
+    await _bridge.setFlipOcrPaymentAppsOnly(next);
+    if (mounted) setState(() => _flipOcrPaymentAppsOnly = next);
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = BeColors.of(context);
@@ -1014,6 +1039,70 @@ class _AutoCapturePageState extends State<AutoCapturePage>
                       ],
                     ),
                   ),
+                if (_bridge.isSupported) ...[
+                  const SizedBox(height: 12),
+                  _card(
+                    context,
+                    child: Material(
+                      color: Colors.transparent,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            secondary: Container(
+                              width: 38,
+                              height: 38,
+                              decoration: BoxDecoration(
+                                color: c.accentSoft,
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                              child: Icon(
+                                Icons.screen_rotation_alt_rounded,
+                                color: c.accent,
+                              ),
+                            ),
+                            title: const Text(
+                              '翻转手机识别账单',
+                              style: TextStyle(fontWeight: FontWeight.w800),
+                            ),
+                            subtitle: Text(
+                              !_flipOcrSupported
+                                  ? '当前系统版本低于 Android 11，暂不支持无障碍截屏识图。'
+                                  : '正面 → 反面 → 正面翻转手机，自动截屏并用本地离线 OCR 识别账单（需开启无障碍服务）。',
+                              style: TextStyle(
+                                color: c.muted,
+                                fontSize: 12,
+                                height: 1.35,
+                              ),
+                            ),
+                            value: _flipOcrSupported && _flipOcrEnabled,
+                            onChanged: _flipOcrSupported ? _toggleFlipOcr : null,
+                          ),
+                          if (_flipOcrSupported && _flipOcrEnabled) ...[
+                            const Divider(height: 8),
+                            SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text(
+                                '仅在微信 / 支付宝界面生效',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                              subtitle: Text(
+                                '推荐开启，更省电且减少日常玩手机误触。',
+                                style: TextStyle(color: c.muted, fontSize: 11.5),
+                              ),
+                              value: _flipOcrPaymentAppsOnly,
+                              onChanged: _toggleFlipOcrPaymentAppsOnly,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 20),
                 Row(
                   children: [

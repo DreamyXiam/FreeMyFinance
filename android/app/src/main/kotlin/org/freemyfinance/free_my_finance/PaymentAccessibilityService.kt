@@ -1,11 +1,19 @@
 package org.freemyfinance.free_my_finance
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Context
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import java.io.File
+import java.util.concurrent.Executors
 
 class PaymentAccessibilityService : AccessibilityService() {
     companion object {
@@ -71,17 +79,124 @@ class PaymentAccessibilityService : AccessibilityService() {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val screenshotExecutor = Executors.newSingleThreadExecutor()
+    private var flipDetector: FlipGestureDetector? = null
+    private var lastForegroundPackage = ""
     private var lastScanTime = 0L
     private var lastWechatDebugTime = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        AutoCaptureStore.logDebug(applicationContext, "无障碍服务已连接（支持微信/支付宝）")
+        flipDetector = FlipGestureDetector(applicationContext) {
+            handleFlipGesture()
+        }.also { it.start() }
+        AutoCaptureStore.logDebug(applicationContext, "无障碍服务已连接（支持微信/支付宝与翻转 OCR）")
+    }
+
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        flipDetector?.stop()
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        flipDetector?.stop()
+        screenshotExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun handleFlipGesture() {
+        val ctx = applicationContext
+        if (!AutoCaptureStore.isFlipOcrEnabled(ctx)) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            AutoCaptureStore.logDebug(ctx, "翻转识图需要 Android 11 及以上版本")
+            return
+        }
+        val currentPkg = rootInActiveWindow?.packageName?.toString()?.takeIf { it.isNotEmpty() }
+            ?: lastForegroundPackage
+        val onlyPayment = AutoCaptureStore.isFlipOcrPaymentAppsOnly(ctx)
+        if (onlyPayment && currentPkg != WECHAT_PACKAGE && currentPkg != ALIPAY_PACKAGE) {
+            return
+        }
+        vibrateBrief()
+        AutoCaptureStore.logDebug(ctx, "检测到翻转手势（${if (currentPkg == ALIPAY_PACKAGE) "支付宝" else "微信/当前页"}），正在截屏 OCR...")
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                screenshotExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        val buffer = screenshot.hardwareBuffer
+                        val colorSpace = screenshot.colorSpace
+                        val tempFile = File(ctx.cacheDir, "flip_ocr_${System.currentTimeMillis()}.jpg")
+                        try {
+                            val hwBitmap = Bitmap.wrapHardwareBuffer(buffer, colorSpace)
+                            if (hwBitmap == null) {
+                                AutoCaptureStore.logDebug(ctx, "翻转截屏失败：无法读取画面缓冲")
+                                return
+                            }
+                            val softBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                            hwBitmap.recycle()
+                            if (softBitmap == null) {
+                                AutoCaptureStore.logDebug(ctx, "翻转截屏失败：无法复制位图")
+                                return
+                            }
+                            tempFile.outputStream().use { out ->
+                                softBitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                            }
+                            softBitmap.recycle()
+
+                            val lines = ScreenshotOcrRecognizer.recognizeLines(ctx, tempFile.absolutePath)
+                            val targetPkg = if (currentPkg == ALIPAY_PACKAGE) ALIPAY_PACKAGE else WECHAT_PACKAGE
+                            val matched = processTextLines(targetPkg, lines, System.currentTimeMillis(), "翻转OCR")
+                            if (!matched) {
+                                AutoCaptureStore.logDebug(ctx, "翻转OCR完成(${lines.size}行)，但未识别到有效账单金额")
+                            }
+                        } catch (exc: Exception) {
+                            AutoCaptureStore.logDebug(ctx, "翻转OCR异常：${exc.message ?: exc.javaClass.simpleName}")
+                        } finally {
+                            buffer.close()
+                            if (tempFile.exists()) tempFile.delete()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        AutoCaptureStore.logDebug(ctx, "翻转截屏失败(errorCode=$errorCode)")
+                    }
+                },
+            )
+        } catch (exc: Exception) {
+            AutoCaptureStore.logDebug(ctx, "翻转截屏调用失败：${exc.message ?: exc.javaClass.simpleName}")
+        }
+    }
+
+    private fun vibrateBrief() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator?.vibrate(
+                    VibrationEffect.createOneShot(55L, VibrationEffect.DEFAULT_AMPLITUDE)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                val v = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    v?.vibrate(VibrationEffect.createOneShot(55L, VibrationEffect.DEFAULT_AMPLITUDE))
+                } else {
+                    @Suppress("DEPRECATION")
+                    v?.vibrate(55L)
+                }
+            }
+        } catch (_: Exception) {
+            // Ignore vibration failures on devices without haptic support.
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString() ?: return
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            lastForegroundPackage = pkg
+        }
         if (pkg != WECHAT_PACKAGE && pkg != ALIPAY_PACKAGE) return
         if (!AutoCaptureStore.isEnabled(applicationContext)) return
 
@@ -139,10 +254,19 @@ class PaymentAccessibilityService : AccessibilityService() {
             return
         }
 
+        processTextLines(pkg, textList, now, "无障碍")
+    }
+
+    private fun processTextLines(
+        pkg: String,
+        textList: List<String>,
+        now: Long,
+        originLabel: String,
+    ): Boolean {
         val matchedMarkers = SUCCESS_MARKERS.filter { marker ->
             textList.any { node -> node.contains(marker) }
         }
-        if (matchedMarkers.isEmpty()) return
+        if (matchedMarkers.isEmpty()) return false
 
         val amountMatch = extractAmount(textList)
         if (amountMatch == null) {
@@ -151,10 +275,10 @@ class PaymentAccessibilityService : AccessibilityService() {
                 val label = if (pkg == WECHAT_PACKAGE) "微信" else "支付宝"
                 AutoCaptureStore.logDebug(
                     applicationContext,
-                    "${label}命中(${matchedMarkers.first()})但未提取到金额(节点=${textList.size})"
+                    "${label}[$originLabel]命中(${matchedMarkers.first()})但未提取到金额(节点=${textList.size})"
                 )
             }
-            return
+            return false
         }
 
         val (sign, amount) = amountMatch
@@ -213,16 +337,19 @@ class PaymentAccessibilityService : AccessibilityService() {
             text = synthesized,
             postTime = now,
             dedupeKey = dedupeKey,
-            billTime = billTime
-        ) ?: return
+            billTime = billTime,
+            amount = amount,
+            isIncome = isIncome,
+        ) ?: return true
 
-        AutoCaptureStore.logDebug(applicationContext, "已捕获：$synthesized")
+        AutoCaptureStore.logDebug(applicationContext, "[$originLabel]已捕获：$synthesized")
         AutoCaptureNotifier.postPrompt(
             context = applicationContext,
             pkg = pkg,
             captureId = saved.optString("id"),
             preview = saved.optString("text").ifEmpty { title }
         )
+        return true
     }
 
     override fun onInterrupt() {}
@@ -305,15 +432,55 @@ class PaymentAccessibilityService : AccessibilityService() {
     }
 
     private fun extractMerchant(texts: List<String>, amount: String): String {
-        for (i in texts.indices) {
-            val t = texts[i]
-            if ((t == "收款方" || t == "商户全称" || t == "付款给" || t == "交易对方" || t == "商品" || t == "商品说明") &&
-                i + 1 < texts.size
+        var labeledMerchant = ""
+        var labeledProduct = ""
+        val merchantLabels = listOf("商户全称", "收款方", "付款给", "交易对方")
+        val productLabels = listOf("商品说明", "商品")
+
+        fun extractValueForLabels(labels: List<String>): String {
+            for (i in texts.indices) {
+                val t = texts[i].trim()
+                for (label in labels) {
+                    if (t == label && i + 1 < texts.size) {
+                        val next = texts[i + 1].trim()
+                        if (isValidMerchant(next, amount)) return next
+                    }
+                    if (t.startsWith(label) && t.length > label.length) {
+                        val inline = t.removePrefix(label).trimStart(' ', ':', '：', '\t').trim()
+                        if (isValidMerchant(inline, amount)) return inline
+                    }
+                }
+            }
+            return ""
+        }
+
+        labeledMerchant = extractValueForLabels(merchantLabels)
+        labeledProduct = extractValueForLabels(productLabels)
+
+        // Also check the top-left header rows (OCR sorts top-to-bottom, left-to-right).
+        var headerMerchant = ""
+        for (candidate in texts.take(5)) {
+            val cleaned = candidate.trim()
+            if (isValidMerchant(cleaned, amount) &&
+                !Regex("""^\d{1,2}:\d{2}""").containsMatchIn(cleaned) &&
+                !cleaned.contains("账单") &&
+                !cleaned.contains("支付") &&
+                !cleaned.contains("返回")
             ) {
-                val next = texts[i + 1].trim()
-                if (isValidMerchant(next, amount)) return next
+                headerMerchant = cleaned
+                break
             }
         }
+
+        val bestMerchant = labeledMerchant.ifEmpty { headerMerchant }
+        if (bestMerchant.isNotEmpty() && labeledProduct.isNotEmpty() &&
+            !bestMerchant.contains(labeledProduct) && !labeledProduct.contains(bestMerchant)
+        ) {
+            return "$bestMerchant - $labeledProduct".take(26)
+        }
+        if (labeledProduct.isNotEmpty()) return labeledProduct
+        if (bestMerchant.isNotEmpty()) return bestMerchant
+
         val amountIndex = texts.indexOfFirst { it.contains(amount) }
         if (amountIndex > 0) {
             for (i in (amountIndex - 1) downTo maxOf(0, amountIndex - 3)) {
@@ -338,7 +505,7 @@ class PaymentAccessibilityService : AccessibilityService() {
     }
 
     private fun extractPaymentMethod(texts: List<String>): String {
-        val bankRegex = Regex("""[^\s，,。()（）]{2,12}(?:信用卡|储蓄卡|借记卡|银行卡)(?:[（(]\d{4}[）)])?""")
+        val bankRegex = Regex("""[^\s，,。()（）]{2,14}(?:信用卡|储蓄卡|借记卡|银行卡|银行)(?:[（(]\d{4}[）)]|\s*尾号\s*\d{4})?""")
         for (t in texts) {
             val m = bankRegex.find(t)
             if (m != null) return m.value
