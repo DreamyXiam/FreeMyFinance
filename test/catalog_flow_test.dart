@@ -31,7 +31,7 @@ void main() {
     });
     await t.pump(const Duration(milliseconds: 400));
     expect(find.text('选择卡面'), findsOneWidget);
-    expect(find.textContaining('780 张卡面'), findsOneWidget);
+    expect(find.textContaining('781 张卡面'), findsOneWidget);
     await t.tap(find.text('卡组织'));
     await t.pumpAndSettle();
     await t.enterText(find.widgetWithText(TextField, '搜索卡组织'), 'VISA');

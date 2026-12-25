@@ -3,10 +3,10 @@ import 'package:free_my_finance/card_catalog.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  test('bundled catalog has 780 valid records and all five fields', () async {
+  test('bundled catalog has 781 valid records and all five fields', () async {
     final catalog = await CardCatalog.load();
-    expect(catalog.cards, hasLength(780));
-    expect(catalog.cards.map((e) => e.id).toSet(), hasLength(780));
+    expect(catalog.cards, hasLength(781));
+    expect(catalog.cards.map((e) => e.id).toSet(), hasLength(781));
     for (final field in CardField.values) {
       expect(catalog.options(field, {}), isNotEmpty);
     }
