@@ -398,22 +398,19 @@ class _AutoCapturePageState extends State<AutoCapturePage>
           allowGeneric: true,
         );
       } else {
-        // Remember both the user-edited merchant/note and original parsed merchant.
-        if (finalNote.isNotEmpty) {
+        // Remember both the user-edited merchant/note and original parsed merchant,
+        // automatically splitting "商户 - 商品" into separate merchant & keywords fields.
+        final targets = <String>{
+          if (finalNote.isNotEmpty) finalNote,
+          if (item.payment.merchant.isNotEmpty) item.payment.merchant,
+        };
+        for (final target in targets) {
+          final (m, kw) = _splitMerchantAndKeywords(target);
+          if (m.isEmpty && kw.isEmpty) continue;
           await _ruleStore.saveRule(
             LearnedCaptureRule(
-              merchant: finalNote,
-              category: finalCategory,
-              accountId: targetAccountId,
-              income: finalIncome,
-            ),
-          );
-        }
-        if (item.payment.merchant.isNotEmpty &&
-            item.payment.merchant != finalNote) {
-          await _ruleStore.saveRule(
-            LearnedCaptureRule(
-              merchant: item.payment.merchant,
+              merchant: m,
+              keywords: kw,
               category: finalCategory,
               accountId: targetAccountId,
               income: finalIncome,
@@ -481,16 +478,8 @@ class _AutoCapturePageState extends State<AutoCapturePage>
       text: (item.payment.cents / 100).toStringAsFixed(2),
     );
     final noteController = TextEditingController(text: item.payment.merchant);
-    final rawMerchant = item.payment.merchant.trim();
-    final isGenericMerchant =
-        rawMerchant == '微信支付' || rawMerchant == '支付宝' || rawMerchant.isEmpty;
-    final splitParts = rawMerchant.split(RegExp(r'\s+[-—–]\s+'));
-    final initialRuleMerchant = isGenericMerchant
-        ? ''
-        : splitParts.first.trim();
-    final initialRuleKeywords = splitParts.length > 1
-        ? splitParts.sublist(1).join(' ').trim()
-        : '';
+    final (initialRuleMerchant, initialRuleKeywords) =
+        _splitMerchantAndKeywords(item.payment.merchant);
     final ruleMerchantController = TextEditingController(
       text: initialRuleMerchant,
     );
@@ -658,6 +647,17 @@ class _AutoCapturePageState extends State<AutoCapturePage>
       ruleMerchant: ruleMerchant,
       ruleKeywords: ruleKeywords,
     );
+  }
+
+  (String, String) _splitMerchantAndKeywords(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || trimmed == '微信支付' || trimmed == '支付宝') {
+      return ('', '');
+    }
+    final parts = trimmed.split(RegExp(r'\s+[-—–]\s+'));
+    final merchant = parts.first.trim();
+    final keywords = parts.length > 1 ? parts.sublist(1).join(' ').trim() : '';
+    return (merchant, keywords);
   }
 
   int? _parseCents(String value) {
