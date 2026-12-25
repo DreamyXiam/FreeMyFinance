@@ -396,6 +396,41 @@ class PaymentNotificationParser {
       }
     }
 
+    // 2b. Official Alipay bill category labels (visible on Alipay bill detail pages) & industry codes.
+    const alipayCategoryMap = <String, String>{
+      '餐饮美食': '餐饮',
+      '交通出行': '交通',
+      '爱车养车': '交通',
+      '日用百货': '购物',
+      '服饰装扮': '购物',
+      '数码电器': '购物',
+      '家居家装': '购物',
+      '美容美发': '购物',
+      '母婴亲子': '购物',
+      '宠物': '购物',
+      '住房物业': '住房',
+      '充值缴费': '住房',
+      '医疗健康': '医疗',
+      '文化休闲': '娱乐',
+      '运动户外': '娱乐',
+      '酒店旅游': '娱乐',
+      '教育培训': '教育',
+      // Alipay industry codes
+      'a0001': '餐饮',
+      'a0002': '购物',
+      'a0006': '交通',
+      'a0008': '教育',
+      'xs1001': '教育',
+      'xs1002': '医疗',
+      'xs1006': '交通',
+    };
+    for (final entry in alipayCategoryMap.entries) {
+      if (text.contains(entry.key) &&
+          availableCategories.contains(entry.value)) {
+        return entry.value;
+      }
+    }
+
     // 3. Expanded built-in Chinese merchant & scenario dictionary (enriched with WeChat Pay MCC labels).
     // Check specific categories (e.g. 交通 with 美团单车) BEFORE broader ones (e.g. 餐饮 with 美团).
     const drinkKeywords = [

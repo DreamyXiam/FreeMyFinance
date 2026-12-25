@@ -360,6 +360,34 @@ void main() {
       ),
       '购物',
     );
+    // Official Alipay bill category labels & industry codes
+    expect(
+      PaymentNotificationParser.guessCategory(
+        '某商户',
+        '账单分类 餐饮美食',
+        income: false,
+        availableCategories: ledger.categoriesFor(false),
+      ),
+      '餐饮',
+    );
+    expect(
+      PaymentNotificationParser.guessCategory(
+        '某商户',
+        '账单分类 文化休闲',
+        income: false,
+        availableCategories: ledger.categoriesFor(false),
+      ),
+      '娱乐',
+    );
+    expect(
+      PaymentNotificationParser.guessCategory(
+        '某商户',
+        '账单分类 爱车养车',
+        income: false,
+        availableCategories: ledger.categoriesFor(false),
+      ),
+      '交通',
+    );
   });
 
   testWidgets('AutoCapturePage confirms pending capture into ledger and learns rule', (t) async {
