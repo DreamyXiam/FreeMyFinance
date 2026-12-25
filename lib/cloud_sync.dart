@@ -15,9 +15,10 @@ import 'screenshot_capture.dart';
 import 'theme_controller.dart';
 import 'update_checker.dart';
 
-const defaultCloudSyncServerUrl = 'https://8.133.211.34:4433';
+const defaultCloudSyncServerUrl = 'https://8.133.211.34:4434';
 const _legacyDefaultCloudSyncServerUrls = {
   'http://8.133.211.34:4433',
+  'https://8.133.211.34:4433',
   'http://sync.dexyumc0.bond:4433',
   'https://sync.dexyumc0.bond:4433',
   'https://sync.sitmc.club',
