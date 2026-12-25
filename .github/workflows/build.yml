@@ -46,6 +46,13 @@ jobs:
 
       - run: flutter pub get
 
+      - name: Attach iOS WidgetKit extension target
+        run: |
+          if ! ruby -e "require 'xcodeproj'" 2>/dev/null; then
+            gem install xcodeproj --no-document
+          fi
+          ruby ios/scripts/add_widget_extension.rb
+
       - name: Build iOS release (no codesign)
         run: flutter build ios --release --no-codesign
 

@@ -24,15 +24,19 @@ class MainActivity : FlutterFragmentActivity() {
     private val iconChannel = "org.freemyfinance.free_my_finance/app_icons"
     private val downloadChannel = "org.freemyfinance.free_my_finance/update_download"
     private val autoCaptureChannel = "org.freemyfinance.free_my_finance/auto_capture"
+    private val homeWidgetChannelName = "org.freemyfinance.free_my_finance/home_widget"
     private var autoCaptureMethodChannel: MethodChannel? = null
+    private var homeWidgetMethodChannel: MethodChannel? = null
     private var pendingNotificationAction: Map<String, String>? = null
     private var pendingSharedImagePath: String? = null
+    private var pendingWidgetAction: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestHighRefreshRate()
         captureNotificationIntent(intent)
         captureSharedImageIntent(intent)
+        captureWidgetIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -40,6 +44,20 @@ class MainActivity : FlutterFragmentActivity() {
         setIntent(intent)
         captureNotificationIntent(intent)
         captureSharedImageIntent(intent)
+        captureWidgetIntent(intent)
+    }
+
+    private fun captureWidgetIntent(intent: Intent?) {
+        val action = intent?.getStringExtra(FinanceSummaryWidgetProvider.EXTRA_WIDGET_ACTION) ?: return
+        intent.removeExtra(FinanceSummaryWidgetProvider.EXTRA_WIDGET_ACTION)
+        val normalized = action.trim().lowercase()
+        if (normalized.isEmpty()) return
+        val channel = homeWidgetMethodChannel
+        if (channel != null) {
+            runOnUiThread { channel.invokeMethod("onWidgetAction", normalized) }
+        } else {
+            pendingWidgetAction = normalized
+        }
     }
 
     private fun captureSharedImageIntent(intent: Intent?) {
@@ -240,6 +258,31 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             } catch (error: Exception) {
                 result.error("UPDATE_DOWNLOAD_ERROR", error.message ?: "Unable to download update", null)
+            }
+        }
+        homeWidgetMethodChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            homeWidgetChannelName
+        ).also { ch ->
+            ch.setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "updateSnapshot" -> {
+                            @Suppress("UNCHECKED_CAST")
+                            val data = call.arguments as? Map<String, Any?> ?: emptyMap()
+                            FinanceSummaryWidgetProvider.saveAndUpdate(applicationContext, data)
+                            result.success(null)
+                        }
+                        "consumeLaunchAction" -> {
+                            val action = pendingWidgetAction
+                            pendingWidgetAction = null
+                            result.success(action)
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (error: Exception) {
+                    result.error("HOME_WIDGET_ERROR", error.message ?: "Unable to update widget", null)
+                }
             }
         }
         autoCaptureMethodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, autoCaptureChannel).also { ch ->

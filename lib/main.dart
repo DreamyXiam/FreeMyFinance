@@ -38,6 +38,7 @@ import 'christmas_easter_egg.dart';
 import 'cloud_auth_page.dart';
 import 'cloud_sync.dart';
 import 'demo_mode.dart';
+import 'home_widget_bridge.dart';
 import 'launcher_icon_switcher.dart';
 import 'my_page.dart';
 import 'startup_experience.dart';
@@ -307,6 +308,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final searchController = TextEditingController();
   final billController = ScrollController();
   final _autoCaptureBridge = AutoCaptureBridge();
+  final _homeWidgetBridge = const HomeWidgetBridge();
   late final CloudSyncController _cloudSync =
       widget.cloudSync ?? CloudSyncController();
   Ledger get ledger => _demoLedger ?? widget.ledger;
@@ -333,6 +335,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _consumePendingNotificationAction();
       _consumeSharedImage();
       _setupIosQuickActions();
+      _setupHomeWidget();
+      _syncHomeWidget();
       _runStartupExperience();
       maybeAutoTriggerChristmas2026(context);
     });
@@ -564,6 +568,40 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
+  Future<void> _setupHomeWidget() async {
+    _homeWidgetBridge.setLaunchActionHandler(_handleHomeWidgetAction);
+    final pending = await _homeWidgetBridge.consumeLaunchAction();
+    if (pending != null && mounted) {
+      _handleHomeWidgetAction(pending);
+    }
+  }
+
+  void _handleHomeWidgetAction(String action) {
+    if (!mounted) return;
+    switch (action) {
+      case 'add':
+        setState(() => tab = 0);
+        addEntry();
+        break;
+      case 'scan':
+        _openQuickScanPage();
+        break;
+      case 'home':
+        setState(() => tab = 0);
+        break;
+    }
+  }
+
+  void _syncHomeWidget() {
+    if (_isDemoMode) return;
+    final snapshot = HomeWidgetSnapshot.fromLedger(
+      widget.ledger,
+      showBalances: _showAccountBalances,
+      currency: 'CNY',
+    );
+    _homeWidgetBridge.updateSnapshot(snapshot);
+  }
+
   void _openQuickScanPage() {
     if (!mounted) return;
     Navigator.of(context).push(
@@ -701,6 +739,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         tab = 0;
       });
       _refreshPendingCaptures();
+      _syncHomeWidget();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('已退出演示模式，已恢复您的真实账本')),
       );
@@ -915,6 +954,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (stored != null && mounted && stored != _showAccountBalances) {
         setState(() => _showAccountBalances = stored);
       }
+      _syncHomeWidget();
     } catch (_) {
       // Keep default visibility if preferences are unavailable.
     }
@@ -923,6 +963,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void _toggleBalanceVisibility() {
     final next = !_showAccountBalances;
     setState(() => _showAccountBalances = next);
+    _syncHomeWidget();
     SharedPreferences.getInstance()
         .then((prefs) async {
           await prefs.setBool('show_account_balances', next);
@@ -1017,6 +1058,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   void _update() {
     if (mounted) setState(() {});
+    _syncHomeWidget();
   }
 
   Future<void> exportBackup() async {
