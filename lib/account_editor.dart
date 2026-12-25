@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'card_number_store.dart';
 import 'card_catalog_page.dart';
@@ -362,10 +361,6 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
         clearCvv: _isCard && _clearSavedCvv && newCvv.isEmpty,
         update: widget.account != null,
       );
-      if (newCvv.isNotEmpty) {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setBool('app_lock_enabled', true);
-      }
       if (_isCard && a.imageUrl.isNotEmpty) {
         unawaited(CardArtworkCache.instance.get(a.imageUrl));
       }
@@ -374,7 +369,7 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
         Navigator.pop(context, true);
         if (newCvv.isNotEmpty) {
           messenger.showSnackBar(
-            const SnackBar(content: Text('CVV 已加密保存，并已强制开启生物验证应用锁')),
+            const SnackBar(content: Text('CVV 安全码已通过生物验证并加密保存至本机')),
           );
         }
       }
@@ -811,7 +806,7 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
                   ),
                   const SizedBox(height: 8),
                   const Text(
-                    '完整卡号与 CVV 安全码仅加密保存在本机安全存储，绝不云同步或写入备份；保存或查看 CVV 均强制要求指纹/面容等生物验证，并会自动开启应用锁。',
+                    '完整卡号与 CVV 安全码仅加密保存在本机安全存储，绝不云同步或写入备份；编辑或查看 CVV 均强制要求指纹/面容等生物验证（不影响应用锁设置）。',
                     style: TextStyle(color: beMuted, fontSize: 12),
                   ),
                   if (widget.account?.cardRef.isNotEmpty == true)
