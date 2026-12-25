@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'card_number_store.dart';
 import 'card_catalog_page.dart';
@@ -286,8 +287,47 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
     });
   }
 
+  Future<bool> _verifyBiometric({required String reason}) async {
+    if (widget.authenticate != null) {
+      return await widget.authenticate!();
+    }
+    final auth = LocalAuthentication();
+    final canCheck = await auth.canCheckBiometrics;
+    final available = canCheck ? await auth.getAvailableBiometrics() : const [];
+    if (!canCheck || available.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('请先在系统设置中开启指纹或面容等生物验证后再保存/查看 CVV'),
+          ),
+        );
+      }
+      return false;
+    }
+    return await auth.authenticate(
+      localizedReason: reason,
+      biometricOnly: true,
+    );
+  }
+
   Future<void> _save() async {
     if (!_form.currentState!.validate()) return;
+    final newCvv = _isCard ? _cvv.text.trim() : '';
+    if (newCvv.isNotEmpty) {
+      try {
+        final ok = await _verifyBiometric(
+          reason: '保存 CVV 安全码前请完成指纹或生物验证',
+        );
+        if (!ok || !mounted) return;
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('生物验证失败或设备暂不支持，无法保存 CVV')),
+          );
+        }
+        return;
+      }
+    }
     setState(() => _saving = true);
     final a = Account(
       id:
@@ -318,14 +358,26 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
         cardNumber: _cardNumber.text.trim().isEmpty
             ? null
             : _cardNumber.text.trim(),
-        cvv: _isCard && _cvv.text.trim().isNotEmpty ? _cvv.text.trim() : null,
-        clearCvv: _isCard && _clearSavedCvv && _cvv.text.trim().isEmpty,
+        cvv: newCvv.isNotEmpty ? newCvv : null,
+        clearCvv: _isCard && _clearSavedCvv && newCvv.isEmpty,
         update: widget.account != null,
       );
+      if (newCvv.isNotEmpty) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool('app_lock_enabled', true);
+      }
       if (_isCard && a.imageUrl.isNotEmpty) {
         unawaited(CardArtworkCache.instance.get(a.imageUrl));
       }
-      if (mounted) Navigator.pop(context, true);
+      if (mounted) {
+        final messenger = ScaffoldMessenger.of(context);
+        Navigator.pop(context, true);
+        if (newCvv.isNotEmpty) {
+          messenger.showSnackBar(
+            const SnackBar(content: Text('CVV 已加密保存，并已强制开启生物验证应用锁')),
+          );
+        }
+      }
     } on CardCleanupWarning {
       if (mounted) {
         final messenger = ScaffoldMessenger.of(context);
@@ -398,11 +450,9 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
     final a = widget.account;
     if (a == null) return;
     try {
-      final ok =
-          await (widget.authenticate?.call() ??
-              LocalAuthentication().authenticate(
-                localizedReason: '验证身份后查看本机保存的 CVV 安全码',
-              ));
+      final ok = await _verifyBiometric(
+        reason: '验证指纹或面容后查看本机保存的 CVV 安全码',
+      );
       if (!ok || !mounted) return;
       final value = await _cardStore.read(cvvStorageRef(a.id));
       if (!mounted) return;
@@ -761,7 +811,7 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
                   ),
                   const SizedBox(height: 8),
                   const Text(
-                    '完整卡号与 CVV 安全码仅加密保存在本机安全存储，绝不云同步或写入备份。',
+                    '完整卡号与 CVV 安全码仅加密保存在本机安全存储，绝不云同步或写入备份；保存或查看 CVV 均强制要求指纹/面容等生物验证，并会自动开启应用锁。',
                     style: TextStyle(color: beMuted, fontSize: 12),
                   ),
                   if (widget.account?.cardRef.isNotEmpty == true)
