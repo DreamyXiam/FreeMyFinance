@@ -85,5 +85,14 @@ embed_phase.dst_subfolder_spec = '13' # PlugIns
 build_file = embed_phase.add_file_reference(ext_target.product_reference)
 build_file.settings = { 'ATTRIBUTES' => ['RemoveHeadersOnCopy'] }
 
+# Place Embed App Extensions before "Thin Binary" to avoid Xcode 15+ dependency cycle inside Runner
+runner_target.build_phases.delete(embed_phase)
+thin_idx = runner_target.build_phases.index { |p| p.respond_to?(:name) && p.name == 'Thin Binary' }
+if thin_idx
+  runner_target.build_phases.insert(thin_idx, embed_phase)
+else
+  runner_target.build_phases << embed_phase
+end
+
 project.save
 puts "Attached #{ext_name} (#{ext_bundle_id}, iOS #{deployment_target}+) to Runner.xcodeproj"
