@@ -786,6 +786,8 @@ class CaptureRuleStore {
             return a.id;
           }
         }
+        // Explicit 4-digit card tail present but unmatched: never fuzzy-match another card.
+        return null;
       }
       for (final a in accounts) {
         final name = a.name.toLowerCase();

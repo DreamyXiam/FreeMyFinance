@@ -404,13 +404,28 @@ class _AutoCapturePageState extends State<AutoCapturePage>
           if (finalNote.isNotEmpty) finalNote,
           if (item.payment.merchant.isNotEmpty) item.payment.merchant,
         };
+        final existingRules = await _ruleStore.loadAll();
         for (final target in targets) {
           final (m, kw) = _splitMerchantAndKeywords(target);
           if (m.isEmpty && kw.isEmpty) continue;
+          final candidate = LearnedCaptureRule(
+            merchant: m,
+            keywords: kw,
+            category: finalCategory,
+            accountId: targetAccountId,
+            income: finalIncome,
+          );
+          final prev = existingRules[candidate.storageKey];
+          final mergedKeywords = prev != null && prev.income == finalIncome
+              ? <String>{
+                  ...prev.keywordList,
+                  ...candidate.keywordList,
+                }.join(', ')
+              : kw;
           await _ruleStore.saveRule(
             LearnedCaptureRule(
               merchant: m,
-              keywords: kw,
+              keywords: mergedKeywords,
               category: finalCategory,
               accountId: targetAccountId,
               income: finalIncome,
