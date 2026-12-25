@@ -343,6 +343,12 @@ def _init_db() -> None:
             db.execute("ALTER TABLE users ADD COLUMN ai_monthly_limit INTEGER")
         if "is_beta_tester" not in existing_cols:
             db.execute("ALTER TABLE users ADD COLUMN is_beta_tester INTEGER NOT NULL DEFAULT 0")
+        if "last_login_ip" not in existing_cols:
+            db.execute("ALTER TABLE users ADD COLUMN last_login_ip TEXT NOT NULL DEFAULT ''")
+        if "last_login_region" not in existing_cols:
+            db.execute("ALTER TABLE users ADD COLUMN last_login_region TEXT NOT NULL DEFAULT ''")
+        if "last_app_version" not in existing_cols:
+            db.execute("ALTER TABLE users ADD COLUMN last_app_version TEXT NOT NULL DEFAULT ''")
 
         snap_cols = {
             row["name"] for row in db.execute("PRAGMA table_info(ledger_snapshots)").fetchall()
@@ -1071,11 +1077,91 @@ def health() -> dict[str, Any]:
     }
 
 
+_ip_region_cache: dict[str, tuple[float, str]] = {}
+_ip_region_lock = threading.Lock()
+
+
+def _lookup_ip_region(ip: str) -> str:
+    clean = (ip or "").strip()
+    if not clean or clean in ("unknown", "127.0.0.1", "::1") or clean.startswith(
+        ("10.", "192.168.", "172.16.", "172.17.", "172.18.", "172.19.", "172.2", "172.30.", "172.31.")
+    ):
+        return "内网/本机" if clean else ""
+    now = time.time()
+    with _ip_region_lock:
+        cached = _ip_region_cache.get(clean)
+        if cached and now - cached[0] < 86400:
+            return cached[1]
+    region = ""
+    try:
+        url = f"http://ip-api.com/json/{urllib.parse.quote(clean)}?lang=zh-CN&fields=status,country,regionName,city"
+        with urllib.request.urlopen(url, timeout=3) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if data.get("status") == "success":
+            parts = []
+            for k in ("country", "regionName", "city"):
+                v = str(data.get(k) or "").strip()
+                if v and v not in parts:
+                    parts.append(v)
+            region = " ".join(parts)
+    except Exception:
+        region = ""
+    if region:
+        with _ip_region_lock:
+            if len(_ip_region_cache) > 2000:
+                _ip_region_cache.clear()
+            _ip_region_cache[clean] = (now, region)
+    return region
+
+
+def _record_user_client_meta_async(
+    user_id: int,
+    client_ip: str,
+    app_version: str = "",
+) -> None:
+    clean_ip = (client_ip or "").strip()
+    clean_ver = (app_version or "").strip().lstrip("vV")[:32]
+
+    def _work() -> None:
+        region = _lookup_ip_region(clean_ip) if clean_ip else ""
+        try:
+            with get_db() as db:
+                if clean_ip and clean_ver:
+                    db.execute(
+                        "UPDATE users SET last_login_ip = ?, last_login_region = ?, last_app_version = ? WHERE id = ?",
+                        (clean_ip, region, clean_ver, user_id),
+                    )
+                elif clean_ip:
+                    db.execute(
+                        "UPDATE users SET last_login_ip = ?, last_login_region = ? WHERE id = ?",
+                        (clean_ip, region, user_id),
+                    )
+                elif clean_ver:
+                    db.execute(
+                        "UPDATE users SET last_app_version = ? WHERE id = ?",
+                        (clean_ver, user_id),
+                    )
+        except Exception:
+            pass
+
+    threading.Thread(target=_work, daemon=True).start()
+
+
 @app.get("/api/v1/app/update")
-def get_public_app_update(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+def get_public_app_update(
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_app_version: str | None = Header(default=None),
+) -> dict[str, Any]:
     """Compact JSON direct-check endpoint; serves beta update to logged-in beta testers when enabled."""
     stable = _get_app_update_dict()
     user = _try_get_optional_user(authorization)
+    if user is not None:
+        _record_user_client_meta_async(
+            int(user["id"]),
+            _extract_client_ip(request),
+            x_app_version or "",
+        )
     if user is not None and int(user["is_beta_tester"] or 0) != 0:
         beta = _get_beta_update_dict()
         if beta["enabled"] and beta["version"]:
@@ -1555,7 +1641,11 @@ def send_code(req: SendCodeRequest, request: Request) -> dict[str, Any]:
 
 
 @app.post("/api/v1/auth/register")
-def register(req: RegisterRequest) -> dict[str, Any]:
+def register(
+    req: RegisterRequest,
+    request: Request,
+    x_app_version: str | None = Header(default=None),
+) -> dict[str, Any]:
     if not _settings.allow_registration:
         raise HTTPException(status_code=403, detail="当前节点已暂停新用户注册，请联系管理员")
     email = _normalize_email(req.email)
@@ -1582,12 +1672,17 @@ def register(req: RegisterRequest) -> dict[str, Any]:
         row = db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
 
     logger.info("Registered new user id=%s email=%s", user_id, email)
+    _record_user_client_meta_async(user_id, _extract_client_ip(request), x_app_version or "")
     token = _issue_token(user_id, email, 1)
     return {"token": token, "user": _user_dict(row)}
 
 
 @app.post("/api/v1/auth/login")
-def login(req: LoginRequest, request: Request) -> dict[str, Any]:
+def login(
+    req: LoginRequest,
+    request: Request,
+    x_app_version: str | None = Header(default=None),
+) -> dict[str, Any]:
     email = _normalize_email(req.email)
     client_ip = _extract_client_ip(request)
     email_bucket = f"acct:{email}"
@@ -1610,7 +1705,8 @@ def login(req: LoginRequest, request: Request) -> dict[str, Any]:
     _clear_login_failures(email_bucket, ip_bucket)
     now = int(time.time())
     with get_db() as db:
-        db.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (now, int(row["id"])))
+        db.execute("UPDATE users SET last_login_at = ?, last_login_ip = ? WHERE id = ?", (now, client_ip, int(row["id"])))
+    _record_user_client_meta_async(int(row["id"]), client_ip, x_app_version or "")
 
     token = _issue_token(int(row["id"]), row["email"], int(row["token_version"]))
     return {"token": token, "user": _user_dict(row)}

@@ -68,7 +68,9 @@ class UpdateChecker {
     while (base.endsWith('/')) {
       base = base.substring(0, base.length - 1);
     }
-    final headers = <String, String>{};
+    final headers = <String, String>{
+      'X-App-Version': installedVersion,
+    };
     final token = authToken?.trim();
     if (token != null && token.isNotEmpty) {
       headers['Authorization'] = 'Bearer $token';

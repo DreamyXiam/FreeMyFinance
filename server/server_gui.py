@@ -962,14 +962,16 @@ class ServerGuiApp(tk.Tk):
         table_wrap = tk.Frame(card, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
         table_wrap.pack(fill=tk.BOTH, expand=True)
 
-        cols = ("id", "email", "nickname", "status", "beta", "ai_quota", "snaps", "device", "sync_at", "bytes")
+        cols = ("id", "email", "nickname", "status", "beta", "version", "login_ip", "ai_quota", "snaps", "device", "sync_at", "bytes")
         self.tree = ttk.Treeview(table_wrap, columns=cols, show="headings", style="Shadcn.Treeview")
         for key, text, width, anchor in [
-            ("id", "ID", 46, "center"),
-            ("email", "邮箱", 190, "w"),
-            ("nickname", "昵称", 95, "w"),
-            ("status", "状态", 66, "center"),
-            ("beta", "测试用户", 68, "center"),
+            ("id", "ID", 42, "center"),
+            ("email", "邮箱", 175, "w"),
+            ("nickname", "昵称", 88, "w"),
+            ("status", "状态", 60, "center"),
+            ("beta", "测试用户", 64, "center"),
+            ("version", "版本", 66, "center"),
+            ("login_ip", "登录 IP（地域）", 175, "w"),
             ("ai_quota", "本月 AI", 88, "center"),
             ("snaps", "快照 / 最新版", 104, "center"),
             ("device", "最近设备", 96, "w"),
@@ -1478,7 +1480,9 @@ class ServerGuiApp(tk.Tk):
                 rows = db.execute(
                     """
                     SELECT
-                        u.id, u.email, u.nickname, u.is_disabled, u.is_beta_tester, u.last_sync_at, u.ai_monthly_limit,
+                        u.id, u.email, u.nickname, u.is_disabled, u.is_beta_tester,
+                        u.last_app_version, u.last_login_ip, u.last_login_region,
+                        u.last_sync_at, u.ai_monthly_limit,
                         COALESCE(au.used_count, 0) AS ai_used,
                         COUNT(s.id) AS snapshot_count,
                         COALESCE(MAX(s.revision), 0) AS latest_revision,
@@ -1500,6 +1504,11 @@ class ServerGuiApp(tk.Tk):
                 nick = (r["nickname"] or "").strip() or r["email"].split("@")[0]
                 st = "已冻结" if r["is_disabled"] else "正常"
                 beta_txt = "测试" if int(r["is_beta_tester"] or 0) != 0 else "-"
+                ver_raw = str(r["last_app_version"] or "").strip()
+                ver_txt = f"v{ver_raw}" if ver_raw else "-"
+                ip_raw = str(r["last_login_ip"] or "").strip()
+                region_raw = str(r["last_login_region"] or "").strip()
+                ip_txt = f"{ip_raw}（{region_raw}）" if (ip_raw and region_raw) else (ip_raw or "-")
                 override_lim = r["ai_monthly_limit"]
                 eff_lim = int(override_lim) if override_lim is not None else default_lim
                 ai_quota_txt = f"{int(r['ai_used'])} / {eff_lim}{'*' if override_lim is not None else ''}"
@@ -1514,6 +1523,8 @@ class ServerGuiApp(tk.Tk):
                         nick,
                         st,
                         beta_txt,
+                        ver_txt,
+                        ip_txt,
                         ai_quota_txt,
                         snaps,
                         r["latest_device"] or "-",
