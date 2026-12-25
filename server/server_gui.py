@@ -1156,6 +1156,8 @@ class ServerGuiApp(tk.Tk):
         self._refresh_logs()
         self._load_app_update_fields()
         self._load_shared_ai_fields()
+        self._refresh_ssl_status()
+        self._refresh_webdav_status()
         self._refresh_rates_tab()
 
     # --- App Update Publisher ---
@@ -1384,27 +1386,57 @@ class ServerGuiApp(tk.Tk):
             configured = bool(st.get("configured"))
             auto_on = bool(st.get("auto_24h_enabled"))
             last_ts = int(st.get("last_backup_at") or 0)
-            last_str = (
-                time.strftime("%Y-%m-%d %H:%M", time.localtime(last_ts))
-                if last_ts > 0
-                else "从未备份"
-            )
-            status_suffix = f"（{st.get('last_status')}）" if st.get("last_status") else ""
+            last_status = str(st.get("last_status") or "").strip()
+            last_file = str(st.get("last_filename") or "").strip()
+            last_bytes = int(st.get("last_bytes") or 0)
+
+            if last_ts > 0:
+                last_str = time.strftime("%Y-%m-%d %H:%M", time.localtime(last_ts))
+                elapsed = max(0, int(time.time()) - last_ts)
+                if elapsed < 60:
+                    ago = "刚刚"
+                elif elapsed < 3600:
+                    ago = f"{elapsed // 60} 分钟前"
+                elif elapsed < 86400:
+                    ago = f"{elapsed // 3600} 小时前"
+                else:
+                    ago = f"{elapsed // 86400} 天前"
+                time_part = f"上次同步：{last_str}（{ago}）"
+            else:
+                time_part = "上次同步：从未备份"
+
             if not configured:
                 self.lbl_webdav_status.config(
                     text="未配置 WEBDAV_BACKUP_* 环境变量，请先点击「打开 .env」填写。",
                     fg=MUTED_FG,
                 )
             else:
+                parts = [time_part]
+                if last_bytes > 0 and last_file:
+                    parts.append(f"{_fmt_bytes(last_bytes)}")
+                if last_status:
+                    parts.append(last_status)
+                if auto_on and last_ts > 0:
+                    remain = max(0, 86400 - (int(time.time()) - last_ts))
+                    if remain <= 60:
+                        parts.append("即将自动同步")
+                    elif remain < 3600:
+                        parts.append(f"下次约 {remain // 60} 分钟后")
+                    else:
+                        parts.append(f"下次约 {remain / 3600:.1f} 小时后")
+                is_err = "失败" in last_status or "错误" in last_status
                 self.lbl_webdav_status.config(
-                    text=f"上次同步：{last_str}{status_suffix}",
-                    fg=GREEN if last_ts > 0 else MUTED_FG,
+                    text=" · ".join(parts),
+                    fg=DANGER if is_err else (OK_FG if last_ts > 0 else MUTED_FG),
                 )
             self.btn_toggle_webdav_auto.set_text(
                 "自动同步（每 24h）：开" if auto_on else "自动同步（每 24h）：关"
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            try:
+                self.lbl_webdav_status.config(text=f"状态读取异常：{exc}", fg=DANGER)
+            except Exception:
+                pass
 
     def trigger_webdav_backup(self) -> None:
         def _run() -> None:
