@@ -377,7 +377,8 @@ class MainActivity : FlutterFragmentActivity() {
                     "getPendingCaptures" -> result.success(AutoCaptureStore.listPending(applicationContext))
                     "removePendingCapture" -> {
                         val id = call.argument<String>("id") ?: throw IllegalArgumentException("Missing capture ID")
-                        AutoCaptureStore.remove(applicationContext, id)
+                        val forgetFingerprint = call.argument<Boolean>("forgetFingerprint") ?: false
+                        AutoCaptureStore.remove(applicationContext, id, forgetFingerprint = forgetFingerprint)
                         result.success(null)
                     }
                     "clearPendingCaptures" -> {

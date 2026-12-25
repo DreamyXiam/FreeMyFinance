@@ -151,6 +151,12 @@ object AutoCaptureStore {
             }
         }
 
+        val semKey = if (normalizedAmount.isNotEmpty()) {
+            val incTag = isIncome?.toString() ?: "any"
+            "SEM|$packageName|$incTag|$normalizedAmount|$minuteBucket"
+        } else {
+            ""
+        }
         val item = JSONObject().apply {
             put("id", UUID.randomUUID().toString())
             put("packageName", packageName)
@@ -161,6 +167,7 @@ object AutoCaptureStore {
             put("amount", normalizedAmount)
             put("isIncome", isIncome?.toString() ?: "")
             put("dedupeKey", effectiveKey)
+            put("semKey", semKey)
         }
 
         val next = JSONArray()
@@ -173,9 +180,8 @@ object AutoCaptureStore {
         if (dedupeKey.isNotEmpty()) {
             recordSeenFingerprint(context, effectiveKey)
         }
-        if (normalizedAmount.isNotEmpty()) {
-            val incTag = isIncome?.toString() ?: "any"
-            recordSeenFingerprint(context, "SEM|$packageName|$incTag|$normalizedAmount|$minuteBucket")
+        if (semKey.isNotEmpty()) {
+            recordSeenFingerprint(context, semKey)
         }
         return item
     }
@@ -213,7 +219,24 @@ object AutoCaptureStore {
     }
 
     @Synchronized
-    fun remove(context: Context, id: String) {
+    private fun removeSeenFingerprints(context: Context, keys: Set<String>) {
+        if (keys.isEmpty()) return
+        val raw = prefs(context).getString(KEY_SEEN, "[]") ?: "[]"
+        val array = try {
+            JSONArray(raw)
+        } catch (_: Exception) {
+            return
+        }
+        val next = JSONArray()
+        for (i in 0 until array.length()) {
+            val existing = array.optString(i)
+            if (existing.isNotEmpty() && existing !in keys) next.put(existing)
+        }
+        prefs(context).edit().putString(KEY_SEEN, next.toString()).apply()
+    }
+
+    @Synchronized
+    fun remove(context: Context, id: String, forgetFingerprint: Boolean = false) {
         val raw = prefs(context).getString(KEY_PENDING, "[]") ?: "[]"
         val array = try {
             JSONArray(raw)
@@ -221,16 +244,44 @@ object AutoCaptureStore {
             JSONArray()
         }
         val next = JSONArray()
+        val forgotten = mutableSetOf<String>()
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
-            if (obj.optString("id") != id) next.put(obj)
+            if (obj.optString("id") != id) {
+                next.put(obj)
+            } else if (forgetFingerprint) {
+                val dk = obj.optString("dedupeKey")
+                val sk = obj.optString("semKey")
+                if (dk.isNotEmpty()) forgotten.add(dk)
+                if (sk.isNotEmpty()) forgotten.add(sk)
+            }
         }
         prefs(context).edit().putString(KEY_PENDING, next.toString()).apply()
+        if (forgetFingerprint && forgotten.isNotEmpty()) {
+            removeSeenFingerprints(context, forgotten)
+        }
     }
 
     @Synchronized
     fun clear(context: Context) {
+        val raw = prefs(context).getString(KEY_PENDING, "[]") ?: "[]"
+        val array = try {
+            JSONArray(raw)
+        } catch (_: Exception) {
+            JSONArray()
+        }
+        val forgotten = mutableSetOf<String>()
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val dk = obj.optString("dedupeKey")
+            val sk = obj.optString("semKey")
+            if (dk.isNotEmpty()) forgotten.add(dk)
+            if (sk.isNotEmpty()) forgotten.add(sk)
+        }
         prefs(context).edit().putString(KEY_PENDING, "[]").apply()
+        if (forgotten.isNotEmpty()) {
+            removeSeenFingerprints(context, forgotten)
+        }
     }
 
     @Synchronized

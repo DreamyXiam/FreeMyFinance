@@ -53,7 +53,7 @@ class _FakeAutoCaptureBridge extends AutoCaptureBridge {
       List.unmodifiable(queue);
 
   @override
-  Future<void> removePending(String id) async =>
+  Future<void> removePending(String id, {bool forgetFingerprint = false}) async =>
       queue.removeWhere((item) => item.id == id);
 
   @override

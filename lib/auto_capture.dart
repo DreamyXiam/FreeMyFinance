@@ -1029,9 +1029,12 @@ class AutoCaptureBridge {
     return parsed;
   }
 
-  Future<void> removePending(String id) async {
+  Future<void> removePending(String id, {bool forgetFingerprint = false}) async {
     if (!isSupported) return;
-    await channel.invokeMethod<void>('removePendingCapture', {'id': id});
+    await channel.invokeMethod<void>('removePendingCapture', {
+      'id': id,
+      'forgetFingerprint': forgetFingerprint,
+    });
   }
 
   Future<void> clearPending() async {

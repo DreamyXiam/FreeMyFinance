@@ -452,7 +452,7 @@ class _AutoCapturePageState extends State<AutoCapturePage>
       });
       return;
     }
-    await _bridge.removePending(item.payment.id);
+    await _bridge.removePending(item.payment.id, forgetFingerprint: true);
     await _refresh();
   }
 

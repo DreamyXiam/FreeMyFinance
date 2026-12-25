@@ -900,7 +900,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       }
       return;
     }
-    await _autoCaptureBridge.removePending(payment.id);
+    await _autoCaptureBridge.removePending(payment.id, forgetFingerprint: true);
     await _refreshPendingCaptures();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
