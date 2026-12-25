@@ -21,7 +21,12 @@ void main() {
   testWidgets('Christmas 2026 auto-triggers only on 2026-12-25 and unwraps fortune', (
     tester,
   ) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'last_seen_app_version_v1': '99.0.0',
+      'has_seen_initial_auth_v1': true,
+      'onboarding_never_show_v1': true,
+      'christmas_2026_auto_shown_v1': true,
+    });
     final ledger = await Ledger.load();
     late BuildContext hostContext;
     await tester.pumpWidget(
@@ -36,6 +41,10 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+
+    // Reset flag so we can deterministically test the 2026-12-25 trigger below
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('christmas_2026_auto_shown_v1');
 
     // No visible test buttons or menu entries on normal days
     expect(find.byTooltip('2026 圣诞彩蛋测试'), findsNothing);

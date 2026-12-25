@@ -27,7 +27,12 @@ void main() {
   });
 
   testWidgets('FinanceApp automatically follows system dark mode', (t) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'last_seen_app_version_v1': '99.0.0',
+      'has_seen_initial_auth_v1': true,
+      'onboarding_never_show_v1': true,
+      'christmas_2026_auto_shown_v1': true,
+    });
     t.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
     addTearDown(t.platformDispatcher.clearPlatformBrightnessTestValue);
 
