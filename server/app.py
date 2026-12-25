@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field
@@ -204,7 +204,7 @@ def reload_settings_for_tests() -> None:
 def get_db():
     conn = sqlite3.connect(str(_settings.db_path), timeout=15.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=15000;")
     conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
     try:
@@ -219,6 +219,7 @@ def get_db():
 
 def _init_db() -> None:
     with get_db() as db:
+        db.execute("PRAGMA journal_mode=WAL;")
         db.executescript(
             """
             CREATE TABLE IF NOT EXISTS users (
@@ -1353,8 +1354,9 @@ def _maybe_daily_rates_refresh() -> None:
 
 
 @app.get("/api/v1/rates")
-def get_public_rates(background_tasks: BackgroundTasks) -> dict[str, Any]:
+def get_public_rates(background_tasks: BackgroundTasks, response: Response) -> dict[str, Any]:
     """Compact JSON (~160 bytes) exchange rates persisted in SQLite, auto-refreshed every 6 hours."""
+    response.headers["Cache-Control"] = "public, max-age=300"
     current = get_exchange_rates_dict(include_admin=True)
     if _rates_due_for_refresh(current):
         background_tasks.add_task(_maybe_daily_rates_refresh)

@@ -980,6 +980,11 @@ class ServerGuiApp(tk.Tk):
         ]:
             self.tree.heading(key, text=text)
             self.tree.column(key, width=width, anchor=anchor)
+        y_scroll = ttk.Scrollbar(table_wrap, orient="vertical", command=self.tree.yview)
+        x_scroll = ttk.Scrollbar(table_wrap, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=y_scroll.set, xscrollcommand=x_scroll.set)
+        y_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        x_scroll.pack(side=tk.BOTTOM, fill=tk.X)
         self.tree.pack(fill=tk.BOTH, expand=True)
 
     def _build_logs_tab(self, parent: tk.Frame) -> None:
@@ -1284,7 +1289,13 @@ class ServerGuiApp(tk.Tk):
                 hrs = info["remaining_hours"]
                 days = hrs / 24.0
                 state = "有效" if hrs >= 24 else "即将过期"
-                text = f"● {state} · 剩余 {hrs:.1f} 小时（{days:.1f} 天） · {'已启用 HTTPS' if cfg.get('enabled') else '未启用 HTTPS'}"
+                https_port = int(cfg.get("https_port") or (self.settings.port + 1))
+                mode_label = (
+                    f"双栈已启用（HTTP :{self.settings.port} + HTTPS :{https_port}）"
+                    if cfg.get("enabled")
+                    else f"未启用 HTTPS（仅 HTTP :{self.settings.port}）"
+                )
+                text = f"● {state} · 剩余 {hrs:.1f} 小时（{days:.1f} 天） · {mode_label}"
             else:
                 text = f"● 无证书 · {'待申请' if cfg.get('public_ip') else '请先填公网 IP'}（需放行 TCP 80）"
             if hasattr(self, "lbl_ssl_status"):
@@ -1344,8 +1355,11 @@ class ServerGuiApp(tk.Tk):
 
     def _start_ssl_auto_renew_loop(self) -> None:
         def _loop() -> None:
+            # First check 60s after GUI startup so an expiring short-lived cert renews promptly.
+            wait_seconds = 60
             while not self._closing:
-                time.sleep(12 * 3600)
+                time.sleep(wait_seconds)
+                wait_seconds = 12 * 3600
                 if self._closing:
                     break
                 try:
