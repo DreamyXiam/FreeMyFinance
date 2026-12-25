@@ -432,21 +432,25 @@ class PaymentAccessibilityService : AccessibilityService() {
     }
 
     private fun extractMerchant(texts: List<String>, amount: String): String {
-        var labeledMerchant = ""
-        var labeledProduct = ""
-        val merchantLabels = listOf("商户全称", "收款方", "付款给", "交易对方")
+        val merchantLabels = listOf("商户全称", "收款方全称", "收款方", "交易对方", "对方账户", "付款给", "商户简称")
         val productLabels = listOf("商品说明", "商品")
+
+        fun cleanValue(raw: String): String =
+            raw.trim().replace(Regex("""\s*[>›»]\s*$"""), "").trim()
 
         fun extractValueForLabels(labels: List<String>): String {
             for (i in texts.indices) {
                 val t = texts[i].trim()
                 for (label in labels) {
                     if (t == label && i + 1 < texts.size) {
-                        val next = texts[i + 1].trim()
+                        val next = cleanValue(texts[i + 1])
                         if (isValidMerchant(next, amount)) return next
                     }
-                    if (t.startsWith(label) && t.length > label.length) {
-                        val inline = t.removePrefix(label).trimStart(' ', ':', '：', '\t').trim()
+                    // Require an explicit separator (space / colon) so "收款方" never matches "收款方全称" -> "全称"
+                    // and "商品" never matches "商品说明" -> "说明"!
+                    val inlineMatch = Regex("""^${Regex.escape(label)}[：:\s]+(.+)$""").find(t)
+                    if (inlineMatch != null) {
+                        val inline = cleanValue(inlineMatch.groupValues[1])
                         if (isValidMerchant(inline, amount)) return inline
                     }
                 }
@@ -454,17 +458,18 @@ class PaymentAccessibilityService : AccessibilityService() {
             return ""
         }
 
-        labeledMerchant = extractValueForLabels(merchantLabels)
-        labeledProduct = extractValueForLabels(productLabels)
+        val labeledMerchant = extractValueForLabels(merchantLabels)
+        val labeledProduct = extractValueForLabels(productLabels)
 
-        // Also check the top-left header rows (OCR sorts top-to-bottom, left-to-right).
+        // Fallback: prominent header rows near the top (skip status bar & UI chrome).
         var headerMerchant = ""
-        for (candidate in texts.take(5)) {
-            val cleaned = candidate.trim()
+        for (candidate in texts.take(8)) {
+            val cleaned = cleanValue(candidate)
             if (isValidMerchant(cleaned, amount) &&
                 !Regex("""^\d{1,2}:\d{2}""").containsMatchIn(cleaned) &&
                 !cleaned.contains("账单") &&
                 !cleaned.contains("支付") &&
+                !cleaned.contains("保护中") &&
                 !cleaned.contains("返回")
             ) {
                 headerMerchant = cleaned
@@ -476,23 +481,29 @@ class PaymentAccessibilityService : AccessibilityService() {
         if (bestMerchant.isNotEmpty() && labeledProduct.isNotEmpty() &&
             !bestMerchant.contains(labeledProduct) && !labeledProduct.contains(bestMerchant)
         ) {
-            return "$bestMerchant - $labeledProduct".take(26)
+            return "$bestMerchant - $labeledProduct".take(80)
         }
-        if (labeledProduct.isNotEmpty()) return labeledProduct
-        if (bestMerchant.isNotEmpty()) return bestMerchant
+        if (bestMerchant.isNotEmpty()) return bestMerchant.take(64)
+        if (labeledProduct.isNotEmpty()) return labeledProduct.take(64)
 
         val amountIndex = texts.indexOfFirst { it.contains(amount) }
         if (amountIndex > 0) {
             for (i in (amountIndex - 1) downTo maxOf(0, amountIndex - 3)) {
-                val candidate = texts[i].trim()
-                if (isValidMerchant(candidate, amount)) return candidate
+                val candidate = cleanValue(texts[i])
+                if (isValidMerchant(candidate, amount)) return candidate.take(64)
             }
         }
         return ""
     }
 
     private fun isValidMerchant(text: String, amount: String): Boolean {
-        if (text.length < 2 || text.length > 26) return false
+        val t = text.trim()
+        if (t.length < 2 || t.length > 64) return false
+        if (t == "全称" || t == "说明" || t == "喜欢" || t == "小程序" || t == "保护中") return false
+        if (t.contains("单号") || t.contains("投诉") || t.contains("电子回单") ||
+            t.contains("电子凭证") || t.contains("扣费服务") || t.contains("收单机构") ||
+            t.contains("交易服务") || t.contains("账单管理") || t.contains("支付奖励")
+        ) return false
         if (text.contains(amount) || text.startsWith("¥") || text.startsWith("￥")) return false
         if (UI_NOISE.any { text == it || text.contains("优惠") || text.contains("广告") || text.contains("立减") }) {
             return false
