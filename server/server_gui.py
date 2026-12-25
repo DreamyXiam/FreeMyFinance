@@ -383,8 +383,36 @@ class ServerGuiApp(tk.Tk):
         self.tab_frames[key].pack(fill=tk.BOTH, expand=True)
 
     def _build_overview_tab(self, parent: tk.Frame) -> None:
+        canvas = tk.Canvas(parent, bg=BG, highlightthickness=0, bd=0)
+        scrollbar = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
+        inner = tk.Frame(canvas, bg=BG)
+        window_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        def _sync_scrollregion(_event=None) -> None:
+            canvas.configure(scrollregion=canvas.bbox("all"))
+
+        def _sync_width(event) -> None:
+            canvas.itemconfigure(window_id, width=event.width)
+
+        def _on_mousewheel(event) -> None:
+            if self._active_tab != "overview":
+                return
+            widget = event.widget
+            # Let multi-line Text widgets scroll themselves when hovered
+            if isinstance(widget, tk.Text):
+                return
+            canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        inner.bind("<Configure>", _sync_scrollregion)
+        canvas.bind("<Configure>", _sync_width)
+        canvas.bind_all("<MouseWheel>", _on_mousewheel)
+
         # Card 1: App Update Publisher
-        upd = _card(parent, padx=18, pady=16)
+        upd = _card(inner, padx=18, pady=16)
         upd.pack(fill=tk.X, pady=(0, 12))
 
         tk.Label(upd, text="应用版本发布", font=(FONT_UI, 11, "bold"), bg=CARD, fg=FG).pack(anchor="w")
@@ -484,7 +512,7 @@ class ServerGuiApp(tk.Tk):
         ShadcnButton(upd_foot, "停用测试版", self.disable_beta_update, variant="outline", padx=12, pady=6).pack(side=tk.RIGHT, padx=(0, 8))
 
         # Bottom split: Ops + Health JSON
-        bottom = tk.Frame(parent, bg=BG)
+        bottom = tk.Frame(inner, bg=BG)
         bottom.pack(fill=tk.BOTH, expand=True)
         bottom.columnconfigure(0, weight=1, uniform="bot")
         bottom.columnconfigure(1, weight=1, uniform="bot")
