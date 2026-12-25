@@ -2197,20 +2197,31 @@ if __name__ == "__main__":
     ssl_files = ssl_manager.active_ssl_files()
     if ssl_files:
         cert_file, key_file = ssl_files
+        ssl_cfg = ssl_manager.load_config()
+        https_port = int(ssl_cfg.get("https_port") or (_settings.port + 1))
+        if https_port == _settings.port:
+            https_port = _settings.port + 1
+
+        def _run_https() -> None:
+            uvicorn.run(
+                "app:app",
+                host=_settings.host,
+                port=https_port,
+                reload=False,
+                ssl_certfile=cert_file,
+                ssl_keyfile=key_file,
+            )
+
         logger.info(
-            "Starting FreeMyFinance Sync Server v%s on https://%s:%d (SSL enabled)",
+            "Starting FreeMyFinance Sync Server v%s dual-stack: HTTP http://%s:%d + HTTPS https://%s:%d",
             APP_VERSION,
             _settings.host,
             _settings.port,
+            _settings.host,
+            https_port,
         )
-        uvicorn.run(
-            "app:app",
-            host=_settings.host,
-            port=_settings.port,
-            reload=False,
-            ssl_certfile=cert_file,
-            ssl_keyfile=key_file,
-        )
+        threading.Thread(target=_run_https, name="https-uvicorn", daemon=True).start()
+        uvicorn.run("app:app", host=_settings.host, port=_settings.port, reload=False)
     else:
         logger.info(
             "Starting FreeMyFinance Sync Server v%s on http://%s:%d",

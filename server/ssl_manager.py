@@ -26,6 +26,7 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "enabled": False,
     "auto_renew": True,
     "public_ip": "",
+    "https_port": 4434,
     "acme_tool": "",
     "last_renewed_at": 0,
     "last_message": "尚未配置 IP HTTPS 证书",

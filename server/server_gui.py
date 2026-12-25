@@ -1071,12 +1071,9 @@ class ServerGuiApp(tk.Tk):
     # --- Status & Health ---
 
     def _check_http_health(self, timeout: float = 1.2) -> dict | None:
-        use_ssl = ssl_manager.active_ssl_files() is not None
-        scheme = "https" if use_ssl else "http"
-        url = f"{scheme}://127.0.0.1:{self.settings.port}/api/v1/health"
+        url = f"http://127.0.0.1:{self.settings.port}/api/v1/health"
         try:
-            ctx = ssl._create_unverified_context() if use_ssl else None
-            with urllib.request.urlopen(url, timeout=timeout, context=ctx) as resp:
+            with urllib.request.urlopen(url, timeout=timeout) as resp:
                 if resp.status == 200:
                     return json.loads(resp.read().decode("utf-8"))
         except Exception:
