@@ -290,13 +290,15 @@ class LocalOcrBillParser {
   ];
 
   static const _uiNoise = {
-    '全部账单', '账单详情', '交易单号', '商户单号', '当前状态', '支付时间', '创建时间',
-    '付款时间', '转账时间', '收钱时间', '支付方式', '付款方式', '商品说明', '商品',
-    '商户全称', '收款方', '交易对方', '账单服务', '对订单有疑惑', '联系收款方',
-    '常见问题', '在此商户的交易', '支付成功', '付款成功', '转账成功', '交易成功',
-    '已支付', '已转账', '已收钱', '对方已收钱', '已收款', '收款成功', '已存入零钱',
-    '已存入余额', '完成', '返回', '关闭', '微信支付', '支付宝', '查看账单', '定位',
-    '备注', '标签和备注', '账单分类', '记一笔', '零钱明细', '支出', '收入',
+    '全部账单', '账单详情', '交易详情', '支付详情', '订单信息', '交易单号', '商户单号',
+    '当前状态', '支付时间', '创建时间', '付款时间', '转账时间', '收钱时间', '支付方式',
+    '付款方式', '商品说明', '商品', '商户全称', '收款方全称', '收款方', '交易对方',
+    '对方账户', '账单服务', '对订单有疑惑', '联系收款方', '常见问题', '在此商户的交易',
+    '支付成功', '付款成功', '转账成功', '交易成功', '已支付', '已转账', '已收钱',
+    '对方已收钱', '已收款', '收款成功', '已存入零钱', '已存入余额', '完成', '返回',
+    '关闭', '微信支付', '支付宝', '微信', '查看账单', '定位', '备注', '标签和备注',
+    '账单分类', '记一笔', '零钱明细', '支出', '收入', '收钱码', '我要投诉', '申请电子回单',
+    '客服', '管理', '更多', '账单', '付款给', '商户简称', '人民币', '全部',
   };
 
   static final _signedLineRegex = RegExp(
@@ -498,27 +500,10 @@ class LocalOcrBillParser {
     return null;
   }
 
-  static String _extractMerchant(
+  static String _extractLabeledValue(
     List<String> lines,
-    int amountIndex,
-    CaptureSource source,
+    List<String> labels,
   ) {
-    // 1. Check for "XXX的红包" first (so greeting text like "恭喜发财，大吉大利" isn't mistaken for merchant).
-    for (final line in lines) {
-      final m = RegExp(r'^(.{1,20})的红包$').firstMatch(line);
-      if (m != null && _isValidMerchant(m.group(1)!)) {
-        return '${m.group(1)!}红包';
-      }
-    }
-
-    // 2. Check the prominent title right above the amount line (WeChat/Alipay top title).
-    for (var i = amountIndex - 1; i >= 0 && i >= amountIndex - 3; i--) {
-      final cleaned = _cleanTitlePrefix(lines[i]);
-      if (_isValidMerchant(cleaned)) return cleaned;
-    }
-
-    // 3. Check explicit key-value table rows ("商户全称 XXX", "商品 XXX", "收款方：XXX", etc.).
-    const labels = ['商品说明', '商品', '收款方全称', '收款方', '商户全称', '交易对方', '对方账户', '付款给'];
     for (var i = 0; i < lines.length; i++) {
       final line = lines[i];
       for (final label in labels) {
@@ -535,6 +520,53 @@ class LocalOcrBillParser {
         }
       }
     }
+    return '';
+  }
+
+  static String _extractMerchant(
+    List<String> lines,
+    int amountIndex,
+    CaptureSource source,
+  ) {
+    // 1. Check for "XXX的红包" first (so greeting text like "恭喜发财，大吉大利" isn't mistaken for merchant).
+    for (final line in lines) {
+      final m = RegExp(r'^(.{1,20})的红包$').firstMatch(line);
+      if (m != null && _isValidMerchant(m.group(1)!)) {
+        return '${m.group(1)!}红包';
+      }
+    }
+
+    // 2. Check explicit key-value table rows FIRST ("商户全称", "收款方", "交易对方", "商品说明", etc.)
+    //    because they are far more reliable than status-bar/icon noise above the amount line.
+    final labeledMerchant = _extractLabeledValue(
+      lines,
+      const ['商户全称', '收款方全称', '收款方', '交易对方', '对方账户', '付款给', '商户简称'],
+    );
+    final labeledProduct = _extractLabeledValue(
+      lines,
+      const ['商品说明', '商品'],
+    );
+
+    // 3. Fallback title right above the amount line (WeChat/Alipay prominent header).
+    var headerMerchant = '';
+    for (var i = amountIndex - 1; i >= 0 && i >= amountIndex - 3; i--) {
+      final cleaned = _cleanTitlePrefix(lines[i]);
+      if (_isValidMerchant(cleaned)) {
+        headerMerchant = cleaned;
+        break;
+      }
+    }
+
+    final bestMerchant =
+        labeledMerchant.isNotEmpty ? labeledMerchant : headerMerchant;
+    if (bestMerchant.isNotEmpty &&
+        labeledProduct.isNotEmpty &&
+        !bestMerchant.contains(labeledProduct) &&
+        !labeledProduct.contains(bestMerchant)) {
+      return '$bestMerchant - $labeledProduct';
+    }
+    if (bestMerchant.isNotEmpty) return bestMerchant;
+    if (labeledProduct.isNotEmpty) return labeledProduct;
 
     return source == CaptureSource.wechat ? '微信支付' : '支付宝';
   }
@@ -561,6 +593,12 @@ class LocalOcrBillParser {
       return false;
     }
     if (RegExp(r'^\d{1,2}:\d{2}\s+').hasMatch(s)) return false;
+    // Filter single punctuation/ASCII/mixed icon OCR glitches (use Unicode classes so CJK names pass!).
+    if (RegExp(r'^[\s0-9\p{P}\p{S}_]+$', unicode: true).hasMatch(s)) return false;
+    if (s.contains('单号') || s.contains('投诉') || s.contains('电子回单') ||
+        s.contains('联系') || s.contains('疑惑') || s.contains('账单服务')) {
+      return false;
+    }
     if (RegExp(r'^[+\-−—–一]?\d+(?:,\d{3})*(?:\.\d+)?元?$').hasMatch(s)) {
       return false;
     }

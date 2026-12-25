@@ -481,10 +481,22 @@ class _AutoCapturePageState extends State<AutoCapturePage>
       text: (item.payment.cents / 100).toStringAsFixed(2),
     );
     final noteController = TextEditingController(text: item.payment.merchant);
+    final rawMerchant = item.payment.merchant.trim();
+    final isGenericMerchant =
+        rawMerchant == '微信支付' || rawMerchant == '支付宝' || rawMerchant.isEmpty;
+    final splitParts = rawMerchant.split(RegExp(r'\s+[-—–]\s+'));
+    final initialRuleMerchant = isGenericMerchant
+        ? ''
+        : splitParts.first.trim();
+    final initialRuleKeywords = splitParts.length > 1
+        ? splitParts.sublist(1).join(' ').trim()
+        : '';
     final ruleMerchantController = TextEditingController(
-      text: item.payment.merchant,
+      text: initialRuleMerchant,
     );
-    final ruleKeywordsController = TextEditingController();
+    final ruleKeywordsController = TextEditingController(
+      text: initialRuleKeywords,
+    );
 
     final confirmed = await showDialog<bool>(
       context: context,
