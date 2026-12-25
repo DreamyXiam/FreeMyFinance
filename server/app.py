@@ -2192,12 +2192,30 @@ def admin_tail_logs(lines: int = Query(default=100, ge=10, le=500)) -> dict[str,
 
 if __name__ == "__main__":
     import uvicorn
+    import ssl_manager
 
-    logger.info(
-        "Starting FreeMyFinance Sync Server v%s on http://%s:%d (Admin UI: http://127.0.0.1:%d/admin)",
-        APP_VERSION,
-        _settings.host,
-        _settings.port,
-        _settings.port,
-    )
-    uvicorn.run("app:app", host=_settings.host, port=_settings.port, reload=False)
+    ssl_files = ssl_manager.active_ssl_files()
+    if ssl_files:
+        cert_file, key_file = ssl_files
+        logger.info(
+            "Starting FreeMyFinance Sync Server v%s on https://%s:%d (SSL enabled)",
+            APP_VERSION,
+            _settings.host,
+            _settings.port,
+        )
+        uvicorn.run(
+            "app:app",
+            host=_settings.host,
+            port=_settings.port,
+            reload=False,
+            ssl_certfile=cert_file,
+            ssl_keyfile=key_file,
+        )
+    else:
+        logger.info(
+            "Starting FreeMyFinance Sync Server v%s on http://%s:%d",
+            APP_VERSION,
+            _settings.host,
+            _settings.port,
+        )
+        uvicorn.run("app:app", host=_settings.host, port=_settings.port, reload=False)

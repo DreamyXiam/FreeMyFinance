@@ -13,6 +13,7 @@ import datetime as dt
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import threading
@@ -27,6 +28,7 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 import app as sync_app  # noqa: E402
+import ssl_manager  # noqa: E402
 
 # shadcn/ui Zinc light palette
 BG = "#FAFAFA"
@@ -180,12 +182,14 @@ class ServerGuiApp(tk.Tk):
         self._build_layout()
         self._load_app_update_fields()
         self._load_shared_ai_fields()
+        self._refresh_ssl_status()
         self._refresh_status()
         self._refresh_users()
         self._refresh_logs()
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(2000, self._poll_tick)
+        self._start_ssl_auto_renew_loop()
 
     def _configure_ttk_table(self) -> None:
         style = ttk.Style(self)
@@ -514,6 +518,28 @@ class ServerGuiApp(tk.Tk):
             variant="outline",
         )
         self.btn_toggle_webdav_auto.pack(side=tk.LEFT)
+
+        tk.Frame(ops, bg=BORDER, height=1).pack(fill=tk.X, pady=(0, 10))
+
+        tk.Label(ops, text="HTTPS 纯 IP 证书（Let's Encrypt 自动续期）", font=(FONT_UI, 9, "bold"), bg=CARD, fg=FG).pack(anchor="w")
+        self.lbl_ssl_status = tk.Label(ops, text="加载中...", font=(FONT_UI, 8), bg=CARD, fg=MUTED_FG)
+        self.lbl_ssl_status.pack(anchor="w", pady=(2, 6))
+        ssl_row = tk.Frame(ops, bg=CARD)
+        ssl_row.pack(fill=tk.X, pady=(0, 6))
+        self.ent_ssl_ip = _entry(ssl_row, width=16)
+        self.ent_ssl_ip.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=4, padx=(0, 6))
+        ShadcnButton(ssl_row, "申请 / 续期", self.trigger_ssl_renew, variant="secondary", padx=10, pady=4).pack(side=tk.LEFT, padx=(0, 6))
+        self.btn_toggle_ssl = ShadcnButton(ssl_row, "启用 HTTPS", self.toggle_ssl_enabled, variant="outline", padx=10, pady=4)
+        self.btn_toggle_ssl.pack(side=tk.LEFT)
+        self.btn_toggle_ssl_auto = ShadcnButton(
+            ops,
+            "自动续期（每 12h）：开",
+            self.toggle_ssl_auto_renew,
+            variant="outline",
+            padx=10,
+            pady=3,
+        )
+        self.btn_toggle_ssl_auto.pack(anchor="w", pady=(0, 10))
 
         tk.Frame(ops, bg=BORDER, height=1).pack(fill=tk.X, pady=(0, 10))
 
@@ -1017,9 +1043,12 @@ class ServerGuiApp(tk.Tk):
     # --- Status & Health ---
 
     def _check_http_health(self, timeout: float = 1.2) -> dict | None:
-        url = f"http://127.0.0.1:{self.settings.port}/api/v1/health"
+        use_ssl = ssl_manager.active_ssl_files() is not None
+        scheme = "https" if use_ssl else "http"
+        url = f"{scheme}://127.0.0.1:{self.settings.port}/api/v1/health"
         try:
-            with urllib.request.urlopen(url, timeout=timeout) as resp:
+            ctx = ssl._create_unverified_context() if use_ssl else None
+            with urllib.request.urlopen(url, timeout=timeout, context=ctx) as resp:
                 if resp.status == 200:
                     return json.loads(resp.read().decode("utf-8"))
         except Exception:
@@ -1216,6 +1245,99 @@ class ServerGuiApp(tk.Tk):
             self._refresh_logs()
         except Exception as exc:
             messagebox.showerror("热备份失败", str(exc))
+
+    # --- Let's Encrypt IP SSL Auto-Renewal ---
+
+    def _refresh_ssl_status(self) -> None:
+        try:
+            cfg = ssl_manager.load_config()
+            info = ssl_manager.inspect_cert()
+            if hasattr(self, "ent_ssl_ip") and not self.ent_ssl_ip.get().strip():
+                if cfg.get("public_ip"):
+                    self.ent_ssl_ip.insert(0, str(cfg["public_ip"]))
+            if info["exists"]:
+                hrs = info["remaining_hours"]
+                days = hrs / 24.0
+                state = "有效" if hrs >= 24 else "即将过期"
+                text = f"● {state} · 剩余 {hrs:.1f} 小时（{days:.1f} 天） · {'已启用 HTTPS' if cfg.get('enabled') else '未启用 HTTPS'}"
+            else:
+                text = f"● 无证书 · {'待申请' if cfg.get('public_ip') else '请先填公网 IP'}（需放行 TCP 80）"
+            if hasattr(self, "lbl_ssl_status"):
+                self.lbl_ssl_status.configure(text=text)
+            if hasattr(self, "btn_toggle_ssl"):
+                self.btn_toggle_ssl.set_text("停用 HTTPS" if cfg.get("enabled") else "启用 HTTPS")
+            if hasattr(self, "btn_toggle_ssl_auto"):
+                self.btn_toggle_ssl_auto.set_text(
+                    "自动续期（每 12h）：开" if cfg.get("auto_renew", True) else "自动续期（每 12h）：关"
+                )
+        except Exception:
+            pass
+
+    def toggle_ssl_enabled(self) -> None:
+        cfg = ssl_manager.load_config()
+        next_enabled = not bool(cfg.get("enabled", False))
+        if next_enabled and not ssl_manager.inspect_cert()["exists"]:
+            messagebox.showwarning("缺少证书", "请先点击「申请 / 续期」获取证书后再启用 HTTPS。")
+            return
+        cfg["enabled"] = next_enabled
+        ssl_manager.save_config(cfg)
+        self._refresh_ssl_status()
+        messagebox.showinfo(
+            "HTTPS 设置已更新",
+            f"已{'启用' if next_enabled else '停用'} HTTPS，请点击右上角「重启」使变更生效。",
+        )
+
+    def toggle_ssl_auto_renew(self) -> None:
+        cfg = ssl_manager.load_config()
+        cfg["auto_renew"] = not bool(cfg.get("auto_renew", True))
+        ssl_manager.save_config(cfg)
+        self._refresh_ssl_status()
+
+    def trigger_ssl_renew(self) -> None:
+        ip = self.ent_ssl_ip.get().strip() if hasattr(self, "ent_ssl_ip") else ""
+        if not ip:
+            messagebox.showwarning("缺少 IP", "请输入服务器公网 IPv4 地址（例如 8.133.211.34）。")
+            return
+        self.lbl_ssl_status.configure(text="● 正在申请/续期证书，请稍候...")
+
+        def _work() -> None:
+            ok, msg = ssl_manager.issue_or_renew_ip_cert(ip)
+
+            def _done() -> None:
+                self._refresh_ssl_status()
+                if ok:
+                    cfg = ssl_manager.load_config()
+                    if cfg.get("enabled"):
+                        self.restart_server()
+                    messagebox.showinfo("证书更新成功", f"{msg}\n\n已启用 HTTPS 时会自动重启服务加载新证书。")
+                else:
+                    messagebox.showerror("证书申请/续期失败", msg)
+
+            self.after(0, _done)
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _start_ssl_auto_renew_loop(self) -> None:
+        def _loop() -> None:
+            while not self._closing:
+                time.sleep(12 * 3600)
+                if self._closing:
+                    break
+                try:
+                    cfg = ssl_manager.load_config()
+                    if not cfg.get("auto_renew", True) or not cfg.get("public_ip"):
+                        continue
+                    if not ssl_manager.needs_renewal():
+                        continue
+                    ok, msg = ssl_manager.issue_or_renew_ip_cert(str(cfg["public_ip"]))
+                    sync_app.logger.info("SSL auto-renew result ok=%s msg=%s", ok, msg)
+                    if ok and cfg.get("enabled"):
+                        self.after(0, self.restart_server)
+                    self.after(0, self._refresh_ssl_status)
+                except Exception:
+                    pass
+
+        threading.Thread(target=_loop, daemon=True).start()
 
     def _refresh_webdav_status(self) -> None:
         try:
