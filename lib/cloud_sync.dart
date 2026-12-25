@@ -1201,7 +1201,8 @@ class CloudSyncController extends ChangeNotifier {
           for (final item in list) {
             if (item is Map<String, dynamic>) {
               final rule = LearnedCaptureRule.fromJson(item);
-              if (rule.merchant.isNotEmpty && rule.category.isNotEmpty) {
+              if ((rule.merchant.isNotEmpty || rule.keywordList.isNotEmpty) &&
+                  rule.category.isNotEmpty) {
                 await store.saveRule(rule);
               }
             }

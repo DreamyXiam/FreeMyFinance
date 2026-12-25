@@ -675,9 +675,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               date: payment.capturedAt,
             ),
           );
+          final split = payment.merchant.split(RegExp(r'\s+[-—–]\s+'));
           await ruleStore.saveRule(
             LearnedCaptureRule(
-              merchant: payment.merchant,
+              merchant: split.first.trim(),
+              keywords: split.length > 1 ? split.sublist(1).join(' ').trim() : '',
               category: suggested.category,
               accountId: suggested.accountId!,
               income: payment.income,
@@ -842,7 +844,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       return;
     }
     final ruleStore = CaptureRuleStore();
-    final rules = _captureRules.isEmpty ? await ruleStore.loadAll() : _captureRules;
+    final rules = await ruleStore.loadAll();
     final suggested = ruleStore.suggest(payment, ledger, rules);
     if (suggested.accountId != null &&
         ledger.accounts.any((a) => a.id == suggested.accountId)) {
@@ -858,9 +860,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             date: payment.capturedAt,
           ),
         );
+        final split = payment.merchant.split(RegExp(r'\s+[-—–]\s+'));
         await ruleStore.saveRule(
           LearnedCaptureRule(
-            merchant: payment.merchant,
+            merchant: split.first.trim(),
+            keywords: split.length > 1 ? split.sublist(1).join(' ').trim() : '',
             category: suggested.category,
             accountId: suggested.accountId!,
             income: payment.income,

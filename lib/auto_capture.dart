@@ -572,10 +572,10 @@ class CaptureRuleStore {
 
   static String normalizeMerchantKey(String merchant) {
     var s = merchant.trim().toLowerCase();
-    // Strip branch/store suffixes like "(万象城店)", "（朝阳店）", "有限公司" for better matching.
+    // Strip branch/store suffixes like "(万象城店)", "（朝阳店）", "股份有限公司", "有限公司" for better matching.
     s = s.replaceAll(RegExp(r'[（(][^）)]{1,20}[）)]'), '');
     s = s.replaceAll(
-      RegExp(r'(?:有限责任公司|有限公司|个体工商户|分店|旗舰店|专卖店)$'),
+      RegExp(r'(?:股份有限公司|有限责任公司|有限公司|个体工商户|分店|旗舰店|专卖店)$'),
       '',
     );
     return s.replaceAll(RegExp(r'[\s\-_·]+'), '');
@@ -612,55 +612,59 @@ class CaptureRuleStore {
     ParsedPayment payment,
     Map<String, LearnedCaptureRule> rules,
   ) {
-    final merchantKey = normalizeMerchantKey(payment.merchant);
+    final merchantHead = payment.merchant
+        .split(RegExp(r'\s+[-—–]\s+'))
+        .first
+        .trim();
+    final merchantKey = normalizeMerchantKey(merchantHead);
+    final fullMerchantKey = normalizeMerchantKey(payment.merchant);
     final fullText = '${payment.merchant} ${payment.rawTitle} ${payment.rawText}'
         .toLowerCase();
-
-    if (merchantKey.isNotEmpty) {
-      final exact = rules[merchantKey];
-      if (exact != null && exact.income == payment.income) return exact;
-    }
 
     LearnedCaptureRule? best;
     var bestScore = 0;
     for (final rule in rules.values) {
       if (rule.income != payment.income) continue;
 
-      // 1. Match explicit separated merchant name against payment.merchant or rawText.
       final ruleMerchantKey = normalizeMerchantKey(rule.merchant);
-      if (ruleMerchantKey.length >= 2) {
-        if (merchantKey.isNotEmpty &&
-            (merchantKey == ruleMerchantKey ||
-                merchantKey.contains(ruleMerchantKey) ||
-                ruleMerchantKey.contains(merchantKey))) {
-          final score =
-              100 +
-              (ruleMerchantKey.length < merchantKey.length
-                  ? ruleMerchantKey.length
-                  : merchantKey.length);
-          if (score > bestScore) {
-            bestScore = score;
-            best = rule;
-          }
-        } else if (fullText.contains(rule.merchant.trim().toLowerCase())) {
-          final score = 50 + ruleMerchantKey.length;
-          if (score > bestScore) {
-            bestScore = score;
-            best = rule;
-          }
+      final kws = rule.keywordList;
+      final merchantMatched = ruleMerchantKey.length >= 2 &&
+          ((merchantKey.isNotEmpty &&
+                  (merchantKey == ruleMerchantKey ||
+                      merchantKey.contains(ruleMerchantKey) ||
+                      ruleMerchantKey.contains(merchantKey))) ||
+              (fullMerchantKey.isNotEmpty &&
+                  (fullMerchantKey == ruleMerchantKey ||
+                      fullMerchantKey.contains(ruleMerchantKey) ||
+                      ruleMerchantKey.contains(fullMerchantKey))) ||
+              fullText.contains(rule.merchant.trim().toLowerCase()));
+
+      var matchedKwScore = 0;
+      for (final kw in kws) {
+        final lowerKw = kw.toLowerCase();
+        if (lowerKw.isNotEmpty && fullText.contains(lowerKw)) {
+          final kwScore = 70 + lowerKw.length;
+          if (kwScore > matchedKwScore) matchedKwScore = kwScore;
         }
       }
 
-      // 2. Match any separated keyword against merchant + rawTitle + rawText.
-      for (final kw in rule.keywordList) {
-        final lowerKw = kw.toLowerCase();
-        if (lowerKw.isNotEmpty && fullText.contains(lowerKw)) {
-          final score = 70 + lowerKw.length;
-          if (score > bestScore) {
-            bestScore = score;
-            best = rule;
-          }
-        }
+      // If a rule specifies BOTH merchant and keywords, a combined match scores highest
+      // so specific rules (e.g. "美团 + 单车 -> 交通") override broad ones ("美团 -> 餐饮").
+      var score = 0;
+      if (merchantMatched && matchedKwScore > 0) {
+        score = 200 + ruleMerchantKey.length + matchedKwScore;
+      } else if (merchantMatched && kws.isEmpty) {
+        score = 100 + ruleMerchantKey.length;
+      } else if (merchantMatched) {
+        // Still match the merchant even if the optional keyword isn't present in this bill.
+        score = 60 + ruleMerchantKey.length;
+      } else if (matchedKwScore > 0) {
+        score = matchedKwScore;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = rule;
       }
     }
     return best;
