@@ -686,6 +686,9 @@ class _AutoCapturePageState extends State<AutoCapturePage>
     final merchantController = TextEditingController(
       text: existing?.merchant ?? '',
     );
+    final keywordsController = TextEditingController(
+      text: existing?.keywords ?? '',
+    );
     var income = existing?.income ?? false;
     var accountId =
         existing != null &&
@@ -713,8 +716,16 @@ class _AutoCapturePageState extends State<AutoCapturePage>
                     controller: merchantController,
                     autofocus: existing == null,
                     decoration: const InputDecoration(
-                      labelText: '商户名或关键词',
-                      hintText: '例如：星巴克、美团、地铁、楼下早餐店',
+                      labelText: '商户名（选填）',
+                      hintText: '例如：星巴克、美团、楼下早餐店',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: keywordsController,
+                    decoration: const InputDecoration(
+                      labelText: '关键词（选填，逗号或空格分隔）',
+                      hintText: '例如：拿铁, 咖啡, 拼好饭, 地铁',
                     ),
                   ),
                   const SizedBox(height: 12),
@@ -769,33 +780,34 @@ class _AutoCapturePageState extends State<AutoCapturePage>
       ),
     );
     final merchant = merchantController.text.trim();
+    final keywords = keywordsController.text.trim();
     merchantController.dispose();
+    keywordsController.dispose();
     if (saved != true || !mounted) return;
-    if (merchant.isEmpty) {
+    if (merchant.isEmpty && keywords.isEmpty) {
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(const SnackBar(content: Text('请填写商户名或关键词')));
+      ).showSnackBar(const SnackBar(content: Text('请至少填写商户名或关键词')));
       return;
     }
-    if (existing != null &&
-        CaptureRuleStore.normalizeMerchantKey(existing.merchant) !=
-            CaptureRuleStore.normalizeMerchantKey(merchant)) {
-      await _ruleStore.deleteRule(existing.merchant);
-    }
-    await _ruleStore.saveRule(
-      LearnedCaptureRule(
-        merchant: merchant,
-        category: category,
-        accountId: accountId,
-        income: income,
-      ),
-      allowGeneric: true,
+    final nextRule = LearnedCaptureRule(
+      merchant: merchant,
+      keywords: keywords,
+      category: category,
+      accountId: accountId,
+      income: income,
     );
+    if (existing != null && existing.storageKey != nextRule.storageKey) {
+      await _ruleStore.deleteRule(existing.storageKey);
+    }
+    await _ruleStore.saveRule(nextRule, allowGeneric: true);
     await _refresh();
     if (mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('已保存记忆规则：$merchant → $category')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已保存记忆规则：${nextRule.displayTitle} → $category'),
+        ),
+      );
     }
   }
 
@@ -1183,19 +1195,20 @@ class _AutoCapturePageState extends State<AutoCapturePage>
                             contentPadding: EdgeInsets.zero,
                             onTap: () => _showRuleEditorDialog(existing: rule),
                             title: Text(
-                              rule.merchant,
+                              rule.displayTitle,
                               style: const TextStyle(
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
                             subtitle: Text(
-                              '${rule.income ? '收入' : '支出'} · ${rule.category} · ${_accountName(rule.accountId)}（点击编辑）',
+                              '${rule.merchant.isNotEmpty && rule.keywords.isNotEmpty ? '关键词：${rule.keywordList.join(" / ")}\n' : ''}'
+                              '${rule.income ? '收入' : '支出'} · ${rule.category} · 默认账户：${_accountName(rule.accountId)}（点击编辑）',
                             ),
                             trailing: IconButton(
                               tooltip: '删除规则',
                               icon: const Icon(Icons.delete_outline),
                               onPressed: () async {
-                                await _ruleStore.deleteRule(rule.merchant);
+                                await _ruleStore.deleteRule(rule.storageKey);
                                 await _refresh();
                               },
                             ),

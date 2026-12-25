@@ -74,19 +74,39 @@ class ParsedPayment {
 
 class LearnedCaptureRule {
   final String merchant;
+  final String keywords;
   final String category;
   final String accountId;
   final bool income;
 
   const LearnedCaptureRule({
-    required this.merchant,
+    this.merchant = '',
+    this.keywords = '',
     required this.category,
     required this.accountId,
     required this.income,
   });
 
+  List<String> get keywordList => keywords
+      .split(RegExp(r'[,，;；、\s]+'))
+      .map((e) => e.trim())
+      .where((e) => e.isNotEmpty)
+      .toList();
+
+  String get displayTitle => merchant.trim().isNotEmpty
+      ? merchant.trim()
+      : keywordList.join(' / ');
+
+  String get storageKey {
+    final m = CaptureRuleStore.normalizeMerchantKey(merchant);
+    if (m.isNotEmpty) return m;
+    final kws = keywordList.map((e) => e.toLowerCase()).toList()..sort();
+    return kws.isNotEmpty ? 'kw:${kws.join('|')}' : '';
+  }
+
   Map<String, dynamic> toJson() => {
     'merchant': merchant,
+    'keywords': keywords,
     'category': category,
     'accountId': accountId,
     'income': income,
@@ -95,6 +115,7 @@ class LearnedCaptureRule {
   factory LearnedCaptureRule.fromJson(Map<String, dynamic> json) =>
       LearnedCaptureRule(
         merchant: json['merchant'] as String? ?? '',
+        keywords: json['keywords'] as String? ?? '',
         category: json['category'] as String? ?? '',
         accountId: json['accountId'] as String? ?? '',
         income: json['income'] as bool? ?? false,
@@ -314,22 +335,34 @@ class PaymentNotificationParser {
     }
 
     // 2. Expanded built-in Chinese merchant & scenario dictionary.
+    // Check specific categories (e.g. 交通 with 美团单车) BEFORE broader ones (e.g. 餐饮 with 美团).
+    const drinkKeywords = [
+      '星巴克', '瑞幸', '库迪', 'luckin', '古茗', '茶百道', '一点点', '沪上阿姨',
+      '奈雪', '霸王茶姬', '喜茶', '蜜雪', '茶颜', '咖啡', '奶茶', '果茶', '饮品',
+    ];
+    for (final cat in const ['奶茶咖啡', '咖啡奶茶', '咖啡', '饮品', '茶饮']) {
+      if (availableCategories.contains(cat) &&
+          drinkKeywords.any(text.contains)) {
+        return cat;
+      }
+    }
+
     const keywordMap = <String, List<String>>{
+      '交通': [
+        '滴滴', '高德打车', '高德', '曹操', 't3出行', '享道', '哈啰', '青桔', '美团单车',
+        '单车', '地铁', '公交', '乘车码', '一卡通', '羊城通', '岭南通', '交通卡', '12306', '铁路',
+        '高铁', '火车', '航旅', '航空', '机票', '携程', '去哪儿', '飞猪', '同程', '打车',
+        '出租车', '网约车', '停车', '泊车', 'etc', '高速', '过路费', '中石化', '中石油',
+        '壳牌', '加油', '充电', '特来电', '星星充电', '蔚来', '小鹏', '特斯拉',
+      ],
       '餐饮': [
         '美团外卖', '饿了么', '美团', '星巴克', '瑞幸', '库迪', 'luckin', '古茗', '茶百道',
         '一点点', '沪上阿姨', '奈雪', '霸王茶姬', '喜茶', '蜜雪', '茶颜', '麦当劳', '肯德基',
         'kfc', '汉堡王', '塔斯汀', '华莱士', '必胜客', '海底捞', '萨莉亚', '杨国福', '张亮',
-        '沙县', '拉面', '牛肉面', '米线', '螺蛳粉', '麻辣烫', '包子', '早餐', '食堂', '餐厅',
-        '饭店', '酒楼', '烧烤', '烤肉', '烤鱼', '火锅', '日料', '寿司', '炸鸡', '披萨',
-        '甜品', '蛋糕', '面包', '烘焙', '咖啡', '奶茶', '果茶', '饮品', '水果', '生鲜',
-        '菜市场', '买菜', '叮咚', '朴朴', '小象超市', '餐', '饭', '面',
-      ],
-      '交通': [
-        '滴滴', '高德打车', '高德', '曹操', 't3出行', '享道', '哈啰', '青桔', '美团单车',
-        '地铁', '公交', '乘车码', '一卡通', '羊城通', '岭南通', '交通卡', '12306', '铁路',
-        '高铁', '火车', '航旅', '航空', '机票', '携程', '去哪儿', '飞猪', '同程', '打车',
-        '出租车', '网约车', '停车', '泊车', 'etc', '高速', '过路费', '中石化', '中石油',
-        '壳牌', '加油', '充电', '特来电', '星星充电', '蔚来', '小鹏', '特斯拉',
+        '沙县', '拉面', '牛肉面', '米线', '螺蛳粉', '麻辣烫', '包子', '早餐', '午餐', '晚餐',
+        '食堂', '餐厅', '饭店', '酒楼', '烧烤', '烤肉', '烤鱼', '火锅', '日料', '寿司',
+        '炸鸡', '披萨', '甜品', '蛋糕', '面包', '烘焙', '咖啡', '奶茶', '果茶', '饮品',
+        '水果', '生鲜', '菜市场', '买菜', '叮咚', '朴朴', '小象超市', '外卖', '快餐',
       ],
       '购物': [
         '淘宝', '天猫', '京东', '拼多多', '抖音商城', '小红书', '得物', '唯品会', '亚马逊',
@@ -377,7 +410,8 @@ class CaptureRuleStore {
           final rule = LearnedCaptureRule.fromJson(
             entry.value as Map<String, dynamic>,
           );
-          if (rule.merchant.isNotEmpty && rule.category.isNotEmpty) {
+          if ((rule.merchant.isNotEmpty || rule.keywordList.isNotEmpty) &&
+              rule.category.isNotEmpty) {
             result[entry.key] = rule;
           }
         }
@@ -392,9 +426,13 @@ class CaptureRuleStore {
     LearnedCaptureRule rule, {
     bool allowGeneric = false,
   }) async {
-    final key = normalizeMerchantKey(rule.merchant);
+    final key = rule.storageKey;
     if (key.isEmpty) return;
-    if (!allowGeneric && (key == '微信支付' || key == '支付宝')) return;
+    if (!allowGeneric &&
+        rule.keywordList.isEmpty &&
+        (key == '微信支付' || key == '支付宝')) {
+      return;
+    }
     final all = await loadAll();
     all[key] = rule;
     final prefs = await SharedPreferences.getInstance();
@@ -404,10 +442,13 @@ class CaptureRuleStore {
     );
   }
 
-  Future<void> deleteRule(String merchant) async {
-    final key = normalizeMerchantKey(merchant);
+  Future<void> deleteRule(String merchantOrKey) async {
     final all = await loadAll();
-    if (all.remove(key) == null) return;
+    final directRemoved = all.remove(merchantOrKey) != null;
+    final normalizedKey = normalizeMerchantKey(merchantOrKey);
+    final normalizedRemoved =
+        normalizedKey.isNotEmpty && all.remove(normalizedKey) != null;
+    if (!directRemoved && !normalizedRemoved) return;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       _prefsKey,
@@ -454,27 +495,57 @@ class CaptureRuleStore {
   }
 
   LearnedCaptureRule? _findMatchingRule(
-    String merchant,
-    bool income,
+    ParsedPayment payment,
     Map<String, LearnedCaptureRule> rules,
   ) {
-    final key = normalizeMerchantKey(merchant);
-    if (key.isEmpty) return null;
-    final exact = rules[key];
-    if (exact != null && exact.income == income) return exact;
+    final merchantKey = normalizeMerchantKey(payment.merchant);
+    final fullText = '${payment.merchant} ${payment.rawTitle} ${payment.rawText}'
+        .toLowerCase();
+
+    if (merchantKey.isNotEmpty) {
+      final exact = rules[merchantKey];
+      if (exact != null && exact.income == payment.income) return exact;
+    }
 
     LearnedCaptureRule? best;
     var bestScore = 0;
-    for (final entry in rules.entries) {
-      final rule = entry.value;
-      if (rule.income != income) continue;
-      final ruleKey = normalizeMerchantKey(rule.merchant);
-      if (ruleKey.length < 2) continue;
-      if (key.contains(ruleKey) || ruleKey.contains(key)) {
-        final score = ruleKey.length < key.length ? ruleKey.length : key.length;
-        if (score > bestScore) {
-          bestScore = score;
-          best = rule;
+    for (final rule in rules.values) {
+      if (rule.income != payment.income) continue;
+
+      // 1. Match explicit separated merchant name against payment.merchant or rawText.
+      final ruleMerchantKey = normalizeMerchantKey(rule.merchant);
+      if (ruleMerchantKey.length >= 2) {
+        if (merchantKey.isNotEmpty &&
+            (merchantKey == ruleMerchantKey ||
+                merchantKey.contains(ruleMerchantKey) ||
+                ruleMerchantKey.contains(merchantKey))) {
+          final score =
+              100 +
+              (ruleMerchantKey.length < merchantKey.length
+                  ? ruleMerchantKey.length
+                  : merchantKey.length);
+          if (score > bestScore) {
+            bestScore = score;
+            best = rule;
+          }
+        } else if (fullText.contains(rule.merchant.trim().toLowerCase())) {
+          final score = 50 + ruleMerchantKey.length;
+          if (score > bestScore) {
+            bestScore = score;
+            best = rule;
+          }
+        }
+      }
+
+      // 2. Match any separated keyword against merchant + rawTitle + rawText.
+      for (final kw in rule.keywordList) {
+        final lowerKw = kw.toLowerCase();
+        if (lowerKw.isNotEmpty && fullText.contains(lowerKw)) {
+          final score = 70 + lowerKw.length;
+          if (score > bestScore) {
+            bestScore = score;
+            best = rule;
+          }
         }
       }
     }
@@ -510,12 +581,24 @@ class CaptureRuleStore {
     Map<String, LearnedCaptureRule> rules,
   ) {
     final categories = ledger.categoriesFor(payment.income);
-    final learned = _findMatchingRule(payment.merchant, payment.income, rules);
+    final rawMethod = payment.paymentMethod.trim();
+    final hasExplicitPaymentMethod =
+        rawMethod.isNotEmpty &&
+        rawMethod != '微信支付' &&
+        rawMethod != '微信' &&
+        rawMethod != '支付宝' &&
+        rawMethod != '支付宝通知';
+    final matchedMethodAccount = _matchAccount(payment, ledger.accounts);
+    final learned = _findMatchingRule(payment, rules);
 
     if (learned != null && categories.contains(learned.category)) {
-      final accountId = ledger.accounts.any((a) => a.id == learned.accountId)
-          ? learned.accountId
-          : _matchAccount(payment, ledger.accounts);
+      // Always honor an explicit payment method on the bill (e.g. 零钱 / card tail)
+      // before falling back to the rule's saved default account.
+      final accountId = hasExplicitPaymentMethod
+          ? matchedMethodAccount
+          : (ledger.accounts.any((a) => a.id == learned.accountId)
+                ? learned.accountId
+                : matchedMethodAccount);
       return SuggestedCapture(
         payment: payment,
         category: learned.category,
@@ -527,10 +610,11 @@ class CaptureRuleStore {
     // Fallback to learning from user's own historical ledger entries!
     final historyMatch = _findHistoryMatch(payment, ledger);
     if (historyMatch != null && categories.contains(historyMatch.category)) {
-      final accountId =
-          ledger.accounts.any((a) => a.id == historyMatch.accountId)
-          ? historyMatch.accountId
-          : _matchAccount(payment, ledger.accounts);
+      final accountId = hasExplicitPaymentMethod
+          ? matchedMethodAccount
+          : (ledger.accounts.any((a) => a.id == historyMatch.accountId)
+                ? historyMatch.accountId
+                : matchedMethodAccount);
       return SuggestedCapture(
         payment: payment,
         category: historyMatch.category,
@@ -548,7 +632,7 @@ class CaptureRuleStore {
     return SuggestedCapture(
       payment: payment,
       category: category,
-      accountId: _matchAccount(payment, ledger.accounts),
+      accountId: matchedMethodAccount,
       matchedRule: false,
     );
   }

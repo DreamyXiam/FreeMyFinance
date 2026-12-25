@@ -267,6 +267,63 @@ void main() {
     expect(store.suggest(unknownCardPayment, ledger, const {}).accountId, isNull);
   });
 
+  test('separated keywords match rawText, explicit paymentMethod beats rule account, and category collisions are fixed', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = CaptureRuleStore();
+    final ledger = await Ledger.load();
+    await ledger.addAccount(Account(id: 'wx', name: '微信零钱', openingCents: 1000));
+    await ledger.addAccount(Account(id: 'cmb', name: '招行信用卡', lastFour: '7890', openingCents: 1000));
+
+    // Rule saved with separated keywords and default account = cmb
+    await store.saveRule(
+      const LearnedCaptureRule(
+        merchant: '',
+        keywords: '拿铁, 咖啡, 拼好饭',
+        category: '餐饮',
+        accountId: 'cmb',
+        income: false,
+      ),
+    );
+    final rules = await store.loadAll();
+
+    // Paid with 微信零钱 -> must use wx (NOT override with rule's cmb!), yet match rule's 餐饮 via keyword 拿铁 in rawText
+    final kwPayment = PaymentNotificationParser.parse(
+      RawCapturedNotification(
+        id: 'kw-1',
+        packageName: 'com.tencent.mm',
+        title: '微信支付',
+        text: '微信支付：向上海某饮品公司付款¥19.90 拿铁（零钱）',
+        postTime: DateTime(2026, 12, 25, 10, 0),
+      ),
+    )!;
+    final kwSuggestion = store.suggest(kwPayment, ledger, rules);
+    expect(kwSuggestion.matchedRule, isTrue);
+    expect(kwSuggestion.category, '餐饮');
+    expect(kwSuggestion.accountId, 'wx');
+
+    // 美团单车 must classify as 交通 (before 美团 -> 餐饮)
+    expect(
+      PaymentNotificationParser.guessCategory(
+        '美团单车',
+        '美团单车骑行扣款1.50元',
+        income: false,
+        availableCategories: ledger.categoriesFor(false),
+      ),
+      '交通',
+    );
+
+    // 平面设计 must NOT falsely classify as 餐饮 from single-char '面'
+    expect(
+      PaymentNotificationParser.guessCategory(
+        '平面设计工作室',
+        '付款100元',
+        income: false,
+        availableCategories: ledger.categoriesFor(false),
+      ),
+      isNot('餐饮'),
+    );
+  });
+
   testWidgets('AutoCapturePage confirms pending capture into ledger and learns rule', (t) async {
     t.view.physicalSize = const Size(420, 1200);
     t.view.devicePixelRatio = 1;
