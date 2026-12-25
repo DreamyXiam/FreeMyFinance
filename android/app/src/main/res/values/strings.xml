@@ -2,4 +2,7 @@
 <resources>
     <string name="auto_capture_accessibility_desc">仅在微信与支付宝的支付成功页面本地提取金额与商户，用于一键确认记账，不读取聊天记录或密码，不上传任何原文。</string>
     <string name="widget_finance_description">查看总资产、本月收支、预算与快捷记账入口。</string>
+    <string name="widget_quick_description">桌面一键记一笔或截图识图记账。</string>
+    <string name="widget_budget_description">紧凑展示本月支出、收入与预算剩余。</string>
+    <string name="widget_today_description">实时展示当日支出与当日收入汇总。</string>
 </resources>

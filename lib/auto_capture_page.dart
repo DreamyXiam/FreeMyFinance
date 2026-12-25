@@ -326,6 +326,8 @@ class _AutoCapturePageState extends State<AutoCapturePage>
     int? cents,
     String? note,
     DateTime? date,
+    String? ruleMerchant,
+    String? ruleKeywords,
   }) async {
     final targetAccountId = accountId ?? item.accountId;
     if (targetAccountId == null ||
@@ -382,27 +384,42 @@ class _AutoCapturePageState extends State<AutoCapturePage>
           date: finalDate,
         ),
       );
-      // Remember both the user-edited merchant/note and original parsed merchant.
-      if (finalNote.isNotEmpty) {
+      final explicitMerchant = ruleMerchant?.trim() ?? '';
+      final explicitKeywords = ruleKeywords?.trim() ?? '';
+      if (explicitMerchant.isNotEmpty || explicitKeywords.isNotEmpty) {
         await _ruleStore.saveRule(
           LearnedCaptureRule(
-            merchant: finalNote,
+            merchant: explicitMerchant,
+            keywords: explicitKeywords,
             category: finalCategory,
             accountId: targetAccountId,
             income: finalIncome,
           ),
+          allowGeneric: true,
         );
-      }
-      if (item.payment.merchant.isNotEmpty &&
-          item.payment.merchant != finalNote) {
-        await _ruleStore.saveRule(
-          LearnedCaptureRule(
-            merchant: item.payment.merchant,
-            category: finalCategory,
-            accountId: targetAccountId,
-            income: finalIncome,
-          ),
-        );
+      } else {
+        // Remember both the user-edited merchant/note and original parsed merchant.
+        if (finalNote.isNotEmpty) {
+          await _ruleStore.saveRule(
+            LearnedCaptureRule(
+              merchant: finalNote,
+              category: finalCategory,
+              accountId: targetAccountId,
+              income: finalIncome,
+            ),
+          );
+        }
+        if (item.payment.merchant.isNotEmpty &&
+            item.payment.merchant != finalNote) {
+          await _ruleStore.saveRule(
+            LearnedCaptureRule(
+              merchant: item.payment.merchant,
+              category: finalCategory,
+              accountId: targetAccountId,
+              income: finalIncome,
+            ),
+          );
+        }
       }
       if (isSimulated) {
         _simulated = _simulated
@@ -464,6 +481,10 @@ class _AutoCapturePageState extends State<AutoCapturePage>
       text: (item.payment.cents / 100).toStringAsFixed(2),
     );
     final noteController = TextEditingController(text: item.payment.merchant);
+    final ruleMerchantController = TextEditingController(
+      text: item.payment.merchant,
+    );
+    final ruleKeywordsController = TextEditingController();
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -521,7 +542,36 @@ class _AutoCapturePageState extends State<AutoCapturePage>
                   const SizedBox(height: 12),
                   TextField(
                     controller: noteController,
-                    decoration: const InputDecoration(labelText: '备注 / 商户'),
+                    decoration: const InputDecoration(labelText: '账单备注'),
+                  ),
+                  const SizedBox(height: 12),
+                  const Divider(height: 1),
+                  const SizedBox(height: 10),
+                  const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      '分类记忆规则（确认入账时自动保存）',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: ruleMerchantController,
+                    decoration: const InputDecoration(
+                      labelText: '商户名（选填）',
+                      hintText: '例如：星巴克、美团',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: ruleKeywordsController,
+                    decoration: const InputDecoration(
+                      labelText: '关键词（选填，逗号或空格分隔）',
+                      hintText: '例如：咖啡, 拿铁, 外卖',
+                    ),
                   ),
                   const SizedBox(height: 8),
                   ListTile(
@@ -569,8 +619,12 @@ class _AutoCapturePageState extends State<AutoCapturePage>
     );
     final rawAmount = amountController.text.trim();
     final note = noteController.text.trim();
+    final ruleMerchant = ruleMerchantController.text.trim();
+    final ruleKeywords = ruleKeywordsController.text.trim();
     amountController.dispose();
     noteController.dispose();
+    ruleMerchantController.dispose();
+    ruleKeywordsController.dispose();
     if (confirmed != true || !mounted) return;
 
     final parsedCents = _parseCents(rawAmount);
@@ -589,6 +643,8 @@ class _AutoCapturePageState extends State<AutoCapturePage>
       cents: parsedCents,
       note: note,
       date: selectedDate,
+      ruleMerchant: ruleMerchant,
+      ruleKeywords: ruleKeywords,
     );
   }
 

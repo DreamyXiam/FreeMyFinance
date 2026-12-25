@@ -132,6 +132,39 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/finance_summary_widget_info" />
         </receiver>
+        <receiver
+            android:name=".QuickActionsWidgetProvider"
+            android:exported="true"
+            android:label="FreeMyFinance 快捷记账">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/quick_actions_widget_info" />
+        </receiver>
+        <receiver
+            android:name=".BudgetMiniWidgetProvider"
+            android:exported="true"
+            android:label="FreeMyFinance 本月预算">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/budget_mini_widget_info" />
+        </receiver>
+        <receiver
+            android:name=".TodaySummaryWidgetProvider"
+            android:exported="true"
+            android:label="FreeMyFinance 当日收支">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/today_summary_widget_info" />
+        </receiver>
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and

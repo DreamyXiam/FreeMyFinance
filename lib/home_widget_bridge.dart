@@ -7,6 +7,9 @@ class HomeWidgetSnapshot {
   final String balanceText;
   final String monthIncomeText;
   final String monthExpenseText;
+  final String todayIncomeText;
+  final String todayExpenseText;
+  final String todayLabel;
   final String budgetText;
   final bool budgetOverrun;
   final String monthLabel;
@@ -19,6 +22,9 @@ class HomeWidgetSnapshot {
     required this.balanceText,
     required this.monthIncomeText,
     required this.monthExpenseText,
+    required this.todayIncomeText,
+    required this.todayExpenseText,
+    required this.todayLabel,
     required this.budgetText,
     required this.budgetOverrun,
     required this.monthLabel,
@@ -78,6 +84,24 @@ class HomeWidgetSnapshot {
 
     final incomeCents = ledger.incomeFor(current, currency: currency);
     final expenseCents = ledger.expenseFor(current, currency: currency);
+    final accountCurrencies = {
+      for (final a in ledger.accounts) a.id: a.currency,
+    };
+    var todayIncomeCents = 0;
+    var todayExpenseCents = 0;
+    for (final entry in ledger.entries) {
+      if (entry.pending || entry.transferId.isNotEmpty) continue;
+      if (accountCurrencies[entry.accountId] != currency) continue;
+      if (entry.date.year == current.year &&
+          entry.date.month == current.month &&
+          entry.date.day == current.day) {
+        if (entry.income) {
+          todayIncomeCents += entry.cents;
+        } else {
+          todayExpenseCents += entry.cents;
+        }
+      }
+    }
     final budgetCents = ledger.monthlyBudgetCents;
     final budgetOverrun = budgetCents > 0 && expenseCents > budgetCents;
 
@@ -110,6 +134,12 @@ class HomeWidgetSnapshot {
           showBalances ? '+$sym${_formatCents(incomeCents)}' : '+$sym****',
       monthExpenseText:
           showBalances ? '-$sym${_formatCents(expenseCents)}' : '-$sym****',
+      todayIncomeText:
+          showBalances ? '+$sym${_formatCents(todayIncomeCents)}' : '+$sym****',
+      todayExpenseText: showBalances
+          ? '-$sym${_formatCents(todayExpenseCents)}'
+          : '-$sym****',
+      todayLabel: '${current.month}月${current.day}日',
       budgetText: budgetText,
       budgetOverrun: budgetOverrun,
       monthLabel: '${current.month}月',
@@ -124,6 +154,9 @@ class HomeWidgetSnapshot {
     'balanceText': balanceText,
     'monthIncomeText': monthIncomeText,
     'monthExpenseText': monthExpenseText,
+    'todayIncomeText': todayIncomeText,
+    'todayExpenseText': todayExpenseText,
+    'todayLabel': todayLabel,
     'budgetText': budgetText,
     'budgetOverrun': budgetOverrun,
     'monthLabel': monthLabel,

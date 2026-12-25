@@ -53,6 +53,9 @@ void main() {
     expect(visible.balanceText, '¥ 1,299.50');
     expect(visible.monthIncomeText, '+¥500.00');
     expect(visible.monthExpenseText, '-¥200.50');
+    expect(visible.todayIncomeText, '+¥500.00');
+    expect(visible.todayExpenseText, '-¥0.00');
+    expect(visible.todayLabel, '12月25日');
     expect(visible.budgetText, '预算剩 ¥199.50');
     expect(visible.budgetOverrun, isFalse);
     expect(visible.monthLabel, '12月');

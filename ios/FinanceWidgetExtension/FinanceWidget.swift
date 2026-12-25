@@ -9,6 +9,9 @@ struct FinanceWidgetEntry: TimelineEntry {
     let balanceText: String
     let monthIncomeText: String
     let monthExpenseText: String
+    let todayIncomeText: String
+    let todayExpenseText: String
+    let todayLabel: String
     let budgetText: String
     let budgetOverrun: Bool
     let monthLabel: String
@@ -20,6 +23,9 @@ struct FinanceWidgetEntry: TimelineEntry {
         balanceText: "¥ 12,345.67",
         monthIncomeText: "+¥8,500.00",
         monthExpenseText: "-¥2,340.50",
+        todayIncomeText: "+¥0.00",
+        todayExpenseText: "-¥48.50",
+        todayLabel: "12月25日",
         budgetText: "预算剩 ¥1,659.50",
         budgetOverrun: false,
         monthLabel: "12月",
@@ -32,6 +38,9 @@ struct FinanceWidgetEntry: TimelineEntry {
         let balance = defaults.string(forKey: "fmw_balanceText") ?? "¥ --"
         let income = defaults.string(forKey: "fmw_monthIncomeText") ?? "+¥0.00"
         let expense = defaults.string(forKey: "fmw_monthExpenseText") ?? "-¥0.00"
+        let todayIncome = defaults.string(forKey: "fmw_todayIncomeText") ?? "+¥0.00"
+        let todayExpense = defaults.string(forKey: "fmw_todayExpenseText") ?? "-¥0.00"
+        let todayLabel = defaults.string(forKey: "fmw_todayLabel") ?? "今日"
         let budget = defaults.string(forKey: "fmw_budgetText") ?? "未设月预算"
         let overrun = defaults.bool(forKey: "fmw_budgetOverrun")
         let monthLabel = defaults.string(forKey: "fmw_monthLabel") ?? "本月"
@@ -42,6 +51,9 @@ struct FinanceWidgetEntry: TimelineEntry {
             balanceText: balance,
             monthIncomeText: income,
             monthExpenseText: expense,
+            todayIncomeText: todayIncome,
+            todayExpenseText: todayExpense,
+            todayLabel: todayLabel,
             budgetText: budget,
             budgetOverrun: overrun,
             monthLabel: monthLabel,
@@ -207,7 +219,82 @@ private extension View {
     }
 }
 
-@main
+struct QuickActionsWidgetView: View {
+    var entry: FinanceWidgetProvider.Entry
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text("快捷记账")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Text(entry.monthLabel)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(brandAccent)
+            }
+            if let addUrl = URL(string: "freemyfinance://add") {
+                Link(destination: addUrl) {
+                    Text("+ 记一笔")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(brandAccent)
+                        .cornerRadius(12)
+                }
+            }
+            if let scanUrl = URL(string: "freemyfinance://scan") {
+                Link(destination: scanUrl) {
+                    Text("截图识图")
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundColor(brandAccent)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(brandAccent.opacity(0.14))
+                        .cornerRadius(12)
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .widgetBackground()
+    }
+}
+
+struct BudgetMiniWidgetView: View {
+    var entry: FinanceWidgetProvider.Entry
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("\(entry.monthLabel)支出")
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundColor(.secondary)
+            Text(entry.monthExpenseText)
+                .font(.system(size: 20, weight: .bold, design: .rounded))
+                .foregroundColor(.red)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text("收入 \(entry.monthIncomeText)")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundColor(.green)
+                .lineLimit(1)
+            Spacer(minLength: 2)
+            Text(entry.budgetText)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(entry.budgetOverrun ? .red : .secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity)
+                .background(Color.secondary.opacity(0.12))
+                .cornerRadius(8)
+                .lineLimit(1)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .widgetBackground()
+        .widgetURL(URL(string: "freemyfinance://home"))
+    }
+}
+
 struct FinanceSummaryWidget: Widget {
     let kind: String = "FinanceSummaryWidget"
 
@@ -218,5 +305,88 @@ struct FinanceSummaryWidget: Widget {
         .configurationDisplayName("FreeMyFinance 财务概览")
         .description("查看总资产、本月收支、预算与快捷记账入口。")
         .supportedFamilies([.systemSmall, .systemMedium])
+    }
+}
+
+struct QuickActionsWidget: Widget {
+    let kind: String = "QuickActionsWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: FinanceWidgetProvider()) { entry in
+            QuickActionsWidgetView(entry: entry)
+        }
+        .configurationDisplayName("FreeMyFinance 快捷记账")
+        .description("桌面一键记一笔或截图识图记账。")
+        .supportedFamilies([.systemSmall])
+    }
+}
+
+struct BudgetMiniWidget: Widget {
+    let kind: String = "BudgetMiniWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: FinanceWidgetProvider()) { entry in
+            BudgetMiniWidgetView(entry: entry)
+        }
+        .configurationDisplayName("FreeMyFinance 本月预算")
+        .description("紧凑展示本月支出、收入与预算剩余。")
+        .supportedFamilies([.systemSmall])
+    }
+}
+
+struct TodaySummaryWidgetView: View {
+    var entry: FinanceWidgetProvider.Entry
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("\(entry.todayLabel) 收支")
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 2)
+            Text("当日支出")
+                .font(.system(size: 10.5))
+                .foregroundColor(.secondary)
+            Text(entry.todayExpenseText)
+                .font(.system(size: 19, weight: .bold, design: .rounded))
+                .foregroundColor(.red)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text("当日收入")
+                .font(.system(size: 10.5))
+                .foregroundColor(.secondary)
+            Text(entry.todayIncomeText)
+                .font(.system(size: 16, weight: .bold, design: .rounded))
+                .foregroundColor(.green)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .widgetBackground()
+        .widgetURL(URL(string: "freemyfinance://home"))
+    }
+}
+
+struct TodaySummaryWidget: Widget {
+    let kind: String = "TodaySummaryWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: FinanceWidgetProvider()) { entry in
+            TodaySummaryWidgetView(entry: entry)
+        }
+        .configurationDisplayName("FreeMyFinance 当日收支")
+        .description("实时展示当日支出与当日收入汇总。")
+        .supportedFamilies([.systemSmall])
+    }
+}
+
+@main
+struct FreeMyFinanceWidgetBundle: WidgetBundle {
+    var body: some Widget {
+        FinanceSummaryWidget()
+        QuickActionsWidget()
+        BudgetMiniWidget()
+        TodaySummaryWidget()
     }
 }

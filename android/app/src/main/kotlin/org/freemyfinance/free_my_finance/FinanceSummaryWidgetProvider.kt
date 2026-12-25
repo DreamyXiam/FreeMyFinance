@@ -29,6 +29,9 @@ class FinanceSummaryWidgetProvider : AppWidgetProvider() {
                 .putString("balanceText", data["balanceText"] as? String ?: "¥ --")
                 .putString("monthIncomeText", data["monthIncomeText"] as? String ?: "+¥0.00")
                 .putString("monthExpenseText", data["monthExpenseText"] as? String ?: "-¥0.00")
+                .putString("todayIncomeText", data["todayIncomeText"] as? String ?: "+¥0.00")
+                .putString("todayExpenseText", data["todayExpenseText"] as? String ?: "-¥0.00")
+                .putString("todayLabel", data["todayLabel"] as? String ?: "今日")
                 .putString("budgetText", data["budgetText"] as? String ?: "未设月预算")
                 .putBoolean("budgetOverrun", data["budgetOverrun"] as? Boolean ?: false)
                 .putString("monthLabel", data["monthLabel"] as? String ?: "本月")
@@ -38,10 +41,21 @@ class FinanceSummaryWidgetProvider : AppWidgetProvider() {
                 .apply()
 
             val manager = AppWidgetManager.getInstance(context)
-            val component = ComponentName(context, FinanceSummaryWidgetProvider::class.java)
-            val ids = manager.getAppWidgetIds(component)
-            for (id in ids) {
+            val summaryComponent = ComponentName(context, FinanceSummaryWidgetProvider::class.java)
+            for (id in manager.getAppWidgetIds(summaryComponent)) {
                 updateWidget(context, manager, id)
+            }
+            val quickComponent = ComponentName(context, QuickActionsWidgetProvider::class.java)
+            for (id in manager.getAppWidgetIds(quickComponent)) {
+                QuickActionsWidgetProvider.updateWidget(context, manager, id)
+            }
+            val budgetComponent = ComponentName(context, BudgetMiniWidgetProvider::class.java)
+            for (id in manager.getAppWidgetIds(budgetComponent)) {
+                BudgetMiniWidgetProvider.updateWidget(context, manager, id)
+            }
+            val todayComponent = ComponentName(context, TodaySummaryWidgetProvider::class.java)
+            for (id in manager.getAppWidgetIds(todayComponent)) {
+                TodaySummaryWidgetProvider.updateWidget(context, manager, id)
             }
         }
 
@@ -93,7 +107,7 @@ class FinanceSummaryWidgetProvider : AppWidgetProvider() {
             manager.updateAppWidget(appWidgetId, views)
         }
 
-        private fun actionPendingIntent(
+        internal fun actionPendingIntent(
             context: Context,
             action: String,
             requestCode: Int
