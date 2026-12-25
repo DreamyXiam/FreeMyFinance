@@ -642,7 +642,7 @@ class ServerGuiApp(tk.Tk):
         ShadcnButton(btn_row, "立即联网拉取最新汇率", self.refresh_rates_online, variant="secondary").pack(side=tk.LEFT, padx=(0, 8))
         self.btn_toggle_rates_auto = ShadcnButton(
             btn_row,
-            "每日自动拉取：开",
+            "自动拉取（每 6h）：开",
             self.toggle_rates_auto,
             variant="outline",
         )
@@ -678,7 +678,7 @@ class ServerGuiApp(tk.Tk):
             src = d.get("source") or "server"
             self.lbl_rates_meta.config(text=f"来源：{src} · 数据时间：{pt}")
             self.btn_toggle_rates_auto.set_text(
-                "每日自动拉取：开" if d.get("auto_daily_enabled") else "每日自动拉取：关"
+                "自动拉取（每 6h）：开" if d.get("auto_daily_enabled") else "自动拉取（每 6h）：关"
             )
             pub = sync_app.get_exchange_rates_dict(include_admin=False)
             self.txt_rates_preview.configure(state=tk.NORMAL)
@@ -725,9 +725,9 @@ class ServerGuiApp(tk.Tk):
         self._refresh_rates_tab()
         if next_on:
             threading.Thread(target=sync_app._maybe_daily_rates_refresh, daemon=True).start()
-            messagebox.showinfo("提示", "已开启每日自动拉取并推送汇率。")
+            messagebox.showinfo("提示", "已开启自动拉取并固化汇率（每 6 小时检查一次）。")
         else:
-            messagebox.showinfo("提示", "已关闭每日自动拉取汇率。")
+            messagebox.showinfo("提示", "已关闭自动拉取汇率，当前汇率将保持固化。")
 
     def _build_ai_tab(self, parent: tk.Frame) -> None:
         card = _card(parent, padx=20, pady=18)
@@ -1141,10 +1141,8 @@ class ServerGuiApp(tk.Tk):
             if time.time() - last_ts >= 86400:
                 threading.Thread(target=sync_app._maybe_24h_webdav_auto_backup, daemon=True).start()
         rt = sync_app.get_exchange_rates_dict(include_admin=True)
-        if rt.get("auto_daily_enabled"):
-            today_cst = sync_app.dt.datetime.now(sync_app._CST_TZ).strftime("%Y-%m-%d")
-            if not rt.get("ok") or rt.get("last_auto_day") != today_cst:
-                threading.Thread(target=sync_app._maybe_daily_rates_refresh, daemon=True).start()
+        if sync_app._rates_due_for_refresh(rt):
+            threading.Thread(target=sync_app._maybe_daily_rates_refresh, daemon=True).start()
         self.after(2500, self._poll_tick)
 
     def _refresh_all(self) -> None:

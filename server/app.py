@@ -1326,15 +1326,24 @@ def refresh_exchange_rates_from_upstream() -> dict[str, Any]:
     return saved
 
 
+_RATES_AUTO_INTERVAL_SECONDS = 6 * 3600
+
+
+def _rates_due_for_refresh(current: dict[str, Any]) -> bool:
+    if not current.get("auto_daily_enabled"):
+        return False
+    if not current.get("ok"):
+        return True
+    last_updated = int(current.get("updated_at") or 0)
+    return (time.time() - last_updated) >= _RATES_AUTO_INTERVAL_SECONDS
+
+
 def _maybe_daily_rates_refresh() -> None:
     if not _rates_lock.acquire(blocking=False):
         return
     try:
         current = get_exchange_rates_dict(include_admin=True)
-        if not current.get("auto_daily_enabled"):
-            return
-        today_cst = dt.datetime.now(_CST_TZ).strftime("%Y-%m-%d")
-        if current.get("last_auto_day") == today_cst and current.get("ok"):
+        if not _rates_due_for_refresh(current):
             return
         refresh_exchange_rates_from_upstream()
     except Exception:
@@ -1345,12 +1354,9 @@ def _maybe_daily_rates_refresh() -> None:
 
 @app.get("/api/v1/rates")
 def get_public_rates(background_tasks: BackgroundTasks) -> dict[str, Any]:
-    """Compact JSON (~160 bytes) daily exchange rates pushed by the server."""
+    """Compact JSON (~160 bytes) exchange rates persisted in SQLite, auto-refreshed every 6 hours."""
     current = get_exchange_rates_dict(include_admin=True)
-    today_cst = dt.datetime.now(_CST_TZ).strftime("%Y-%m-%d")
-    if current.get("auto_daily_enabled") and (
-        not current.get("ok") or current.get("last_auto_day") != today_cst
-    ):
+    if _rates_due_for_refresh(current):
         background_tasks.add_task(_maybe_daily_rates_refresh)
     return get_exchange_rates_dict(include_admin=False)
 
