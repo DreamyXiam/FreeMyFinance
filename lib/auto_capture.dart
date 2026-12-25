@@ -58,6 +58,7 @@ class ParsedPayment {
   final String rawTitle;
   final String rawText;
   final DateTime capturedAt;
+  final String? suggestedCategory;
 
   const ParsedPayment({
     required this.id,
@@ -69,6 +70,7 @@ class ParsedPayment {
     required this.rawTitle,
     required this.rawText,
     required this.capturedAt,
+    this.suggestedCategory,
   });
 }
 
@@ -734,6 +736,18 @@ class CaptureRuleStore {
       );
     }
 
+    // 3. Trust AI-provided category (when verified to exist in user's categories).
+    final aiCat = payment.suggestedCategory?.trim();
+    if (aiCat != null && aiCat.isNotEmpty && categories.contains(aiCat)) {
+      return SuggestedCapture(
+        payment: payment,
+        category: aiCat,
+        accountId: matchedMethodAccount,
+        matchedRule: false,
+      );
+    }
+
+    // 4. Fallback to official MCC codes, Alipay bill category labels & built-in dictionary.
     final category = PaymentNotificationParser.guessCategory(
       payment.merchant,
       payment.rawText,

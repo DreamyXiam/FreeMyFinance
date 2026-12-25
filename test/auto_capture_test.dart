@@ -390,6 +390,26 @@ void main() {
     );
   });
 
+  test('AiScreenshotRecognizer extracts product and suggestedCategory and suggest() uses them', () async {
+    SharedPreferences.setMockInitialValues({});
+    final ledger = await Ledger.load();
+    await ledger.addAccount(Account(id: 'wx', name: '微信零钱', openingCents: 1000));
+    final parsed = AiScreenshotRecognizer.parseModelOutput(
+      '{"items":[{"source":"wechat","amount":"28.50","income":false,"merchant":"山姆会员商店","product":"瑞士卷","category":"餐饮","payment_method":"零钱","date":"2026-12-25 14:20"}]}',
+    );
+    expect(parsed.length, 1);
+    expect(parsed.first.merchant, '山姆会员商店 - 瑞士卷');
+    expect(parsed.first.suggestedCategory, '餐饮');
+
+    final suggestion = CaptureRuleStore().suggest(
+      parsed.first,
+      ledger,
+      const {},
+    );
+    expect(suggestion.category, '餐饮');
+    expect(suggestion.accountId, 'wx');
+  });
+
   testWidgets('AutoCapturePage confirms pending capture into ledger and learns rule', (t) async {
     t.view.physicalSize = const Size(420, 1200);
     t.view.devicePixelRatio = 1;

@@ -219,7 +219,12 @@ class _AutoCapturePageState extends State<AutoCapturePage>
         final bytes = await File(path).readAsBytes();
         final ai = AiScreenshotRecognizer();
         try {
-          parsed = await ai.recognizeBytes(bytes, apiKey: key);
+          parsed = await ai.recognizeBytes(
+            bytes,
+            apiKey: key,
+            expenseCategories: widget.ledger.categoriesFor(false),
+            incomeCategories: widget.ledger.categoriesFor(true),
+          );
         } finally {
           ai.close();
         }

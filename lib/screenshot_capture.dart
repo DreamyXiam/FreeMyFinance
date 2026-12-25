@@ -78,6 +78,8 @@ class AiScreenshotRecognizer {
   Future<List<ParsedPayment>> recognizeBytes(
     Uint8List imageBytes, {
     required String apiKey,
+    List<String> expenseCategories = const [],
+    List<String> incomeCategories = const [],
     DateTime? now,
   }) async {
     if (apiKey.trim().isEmpty) {
@@ -95,6 +97,9 @@ class AiScreenshotRecognizer {
     final referenceNow = now ?? DateTime.now();
     final todayStr =
         '${referenceNow.year}-${referenceNow.month.toString().padLeft(2, '0')}-${referenceNow.day.toString().padLeft(2, '0')}';
+    final categoryHint = (expenseCategories.isNotEmpty || incomeCategories.isNotEmpty)
+        ? '支出可选分类：[${expenseCategories.join('、')}]；收入可选分类：[${incomeCategories.join('、')}]。请根据商户名、商品说明及截图中的账单分类/行业信息从上述列表中精确选择最匹配的一项填入 category。'
+        : '';
 
     late http.Response response;
     try {
@@ -115,7 +120,8 @@ class AiScreenshotRecognizer {
                   'role': 'system',
                   'content':
                       '你是个人记账账单截图识别助手。请从用户提供的微信、支付宝或银行支付/账单/红包/转账截图中提取所有真实收支记录，严格输出 JSON，不要输出任何额外解释或 Markdown。格式：'
-                      '{"items":[{"source":"wechat或alipay","amount":"正数两位小数如32.50","income":false,"merchant":"商户或对方名称","payment_method":"零钱/花呗/银行卡等，未知留空","date":"YYYY-MM-DD HH:mm，若截图只有月日则按当前年份补全"}]}。'
+                      '{"items":[{"source":"wechat或alipay","amount":"正数两位小数如32.50","income":false,"merchant":"商户或对方名称（优先左上角标题/商户全称/收款方）","product":"商品或商品说明，若无或与商户相同留空","category":"从可选分类中选出最匹配的一项","payment_method":"零钱/花呗/完整银行卡名含4位尾号如招商银行储蓄卡(7890)，未知留空","date":"YYYY-MM-DD HH:mm，若截图只有月日则按当前年份补全"}]}。'
+                      '${categoryHint.isNotEmpty ? '$categoryHint ' : ''}'
                       '注意：支出 income=false，收入/收款/收到红包/退款 income=true；忽略广告、优惠券、余额汇总、总支出统计行；如果没有有效账单返回 {"items":[]}。',
                 },
                 {
@@ -215,9 +221,19 @@ class AiScreenshotRecognizer {
           : CaptureSource.wechat;
 
       var merchant = (item['merchant']?.toString() ?? '').trim();
+      final product = (item['product']?.toString() ?? '').trim();
+      if (merchant.isNotEmpty &&
+          product.isNotEmpty &&
+          !merchant.contains(product) &&
+          !product.contains(merchant)) {
+        merchant = '$merchant - $product';
+      } else if (merchant.isEmpty && product.isNotEmpty) {
+        merchant = product;
+      }
       if (merchant.isEmpty) {
         merchant = source == CaptureSource.wechat ? '微信支付' : '支付宝';
       }
+      final suggestedCat = (item['category']?.toString() ?? '').trim();
       final dateStr = (item['date']?.toString() ?? '').trim();
       final capturedAt =
           LocalOcrBillParser._parseDateLine(dateStr, fallbackNow) ??
@@ -234,8 +250,10 @@ class AiScreenshotRecognizer {
           rawTitle: '${source.label} AI 识别',
           rawText:
               '$merchant · ${income ? '收入' : '支出'} ¥${(cents / 100).toStringAsFixed(2)}'
-              '${method.isNotEmpty ? '（$method）' : ''}',
+              '${method.isNotEmpty ? '（$method）' : ''}'
+              '${suggestedCat.isNotEmpty ? ' · 分类：$suggestedCat' : ''}',
           capturedAt: capturedAt,
+          suggestedCategory: suggestedCat.isEmpty ? null : suggestedCat,
         ),
       );
     }
