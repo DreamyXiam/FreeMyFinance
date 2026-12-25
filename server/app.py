@@ -271,6 +271,19 @@ def _init_db() -> None:
                 updated_at INTEGER NOT NULL DEFAULT 0
             );
 
+            CREATE TABLE IF NOT EXISTS exchange_rates_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                hkd_micros INTEGER NOT NULL DEFAULT 0,
+                usd_micros INTEGER NOT NULL DEFAULT 0,
+                eur_micros INTEGER NOT NULL DEFAULT 0,
+                gbp_micros INTEGER NOT NULL DEFAULT 0,
+                provider_time TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'server',
+                auto_daily_enabled INTEGER NOT NULL DEFAULT 1,
+                last_auto_day TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+
             CREATE TABLE IF NOT EXISTS shared_ai_config (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 enabled INTEGER NOT NULL DEFAULT 0,
@@ -994,6 +1007,181 @@ def health() -> dict[str, Any]:
 def get_public_app_update() -> dict[str, Any]:
     """Compact JSON (~200 bytes) direct-check endpoint for China users (avoids GitHub API)."""
     return _get_app_update_dict()
+
+
+# --- Server-pushed Daily Exchange Rates (Base: CNY) ---
+
+_RATES_CURRENCIES = ("HKD", "USD", "EUR", "GBP")
+_rates_lock = threading.Lock()
+
+
+def _rate_to_micros(raw: Any) -> int:
+    val = float(raw)
+    if val <= 0:
+        raise ValueError("汇率必须大于 0")
+    micros = int(round(val * 1_000_000))
+    if micros <= 0 or micros > 1_000_000_000:
+        raise ValueError("汇率超出有效范围")
+    return micros
+
+
+def get_exchange_rates_dict(*, include_admin: bool = False) -> dict[str, Any]:
+    with get_db() as db:
+        row = db.execute("SELECT * FROM exchange_rates_config WHERE id = 1").fetchone()
+    if not row:
+        base: dict[str, Any] = {
+            "ok": False,
+            "base": "CNY",
+            "rates": {},
+            "provider_time": "",
+            "source": "server",
+            "updated_at": 0,
+        }
+        if include_admin:
+            base["auto_daily_enabled"] = True
+            base["last_auto_day"] = ""
+        return base
+    rates: dict[str, int] = {}
+    for code, col in (
+        ("HKD", "hkd_micros"),
+        ("USD", "usd_micros"),
+        ("EUR", "eur_micros"),
+        ("GBP", "gbp_micros"),
+    ):
+        v = int(row[col] or 0)
+        if v > 0:
+            rates[code] = v
+    result: dict[str, Any] = {
+        "ok": len(rates) > 0,
+        "base": "CNY",
+        "rates": rates,
+        "provider_time": str(row["provider_time"] or ""),
+        "source": str(row["source"] or "server"),
+        "updated_at": int(row["updated_at"] or 0),
+    }
+    if include_admin:
+        result["auto_daily_enabled"] = bool(row["auto_daily_enabled"])
+        result["last_auto_day"] = str(row["last_auto_day"] or "")
+    return result
+
+
+def save_exchange_rates(
+    rates: dict[str, int],
+    *,
+    provider_time: str = "",
+    source: str = "manual",
+    auto_daily_enabled: bool | None = None,
+    last_auto_day: str | None = None,
+) -> dict[str, Any]:
+    current = get_exchange_rates_dict(include_admin=True)
+    now = int(time.time())
+    if not provider_time:
+        provider_time = dt.datetime.now(_CST_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    hkd = int(rates.get("HKD", current["rates"].get("HKD", 0)) or 0)
+    usd = int(rates.get("USD", current["rates"].get("USD", 0)) or 0)
+    eur = int(rates.get("EUR", current["rates"].get("EUR", 0)) or 0)
+    gbp = int(rates.get("GBP", current["rates"].get("GBP", 0)) or 0)
+    auto_flag = (
+        1
+        if (current["auto_daily_enabled"] if auto_daily_enabled is None else auto_daily_enabled)
+        else 0
+    )
+    auto_day = current["last_auto_day"] if last_auto_day is None else last_auto_day
+    with get_db() as db:
+        db.execute(
+            """
+            INSERT INTO exchange_rates_config (
+                id, hkd_micros, usd_micros, eur_micros, gbp_micros,
+                provider_time, source, auto_daily_enabled, last_auto_day, updated_at
+            )
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                hkd_micros = excluded.hkd_micros,
+                usd_micros = excluded.usd_micros,
+                eur_micros = excluded.eur_micros,
+                gbp_micros = excluded.gbp_micros,
+                provider_time = excluded.provider_time,
+                source = excluded.source,
+                auto_daily_enabled = excluded.auto_daily_enabled,
+                last_auto_day = excluded.last_auto_day,
+                updated_at = excluded.updated_at
+            """,
+            (hkd, usd, eur, gbp, provider_time, source, auto_flag, auto_day, now),
+        )
+    return get_exchange_rates_dict(include_admin=True)
+
+
+def set_exchange_rates_auto_daily(enabled: bool) -> dict[str, Any]:
+    current = get_exchange_rates_dict(include_admin=True)
+    return save_exchange_rates(
+        current["rates"],
+        provider_time=current["provider_time"],
+        source=current["source"],
+        auto_daily_enabled=enabled,
+    )
+
+
+def refresh_exchange_rates_from_upstream() -> dict[str, Any]:
+    """Fetch free daily CNY-based rates from open.er-api.com (no API key required)."""
+    url = "https://open.er-api.com/v6/latest/CNY"
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": f"FreeMyFinance-Sync/{APP_VERSION}"},
+    )
+    with urllib.request.urlopen(req, timeout=20, context=_build_webdav_ssl_context()) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if not isinstance(data, dict) or data.get("result") != "success":
+        raise RuntimeError("上游汇率服务返回异常结果")
+    raw_rates = data.get("rates")
+    if not isinstance(raw_rates, dict):
+        raise RuntimeError("上游汇率数据格式无效")
+    parsed: dict[str, int] = {}
+    for code in _RATES_CURRENCIES:
+        inv = raw_rates.get(code)
+        if inv is None or float(inv) <= 0:
+            raise RuntimeError(f"上游缺少 {code} 汇率")
+        # open.er-api gives 1 CNY = inv <code> -> 1 <code> = (1 / inv) CNY
+        parsed[code] = _rate_to_micros(1.0 / float(inv))
+    now_cst = dt.datetime.now(_CST_TZ)
+    provider_time = now_cst.strftime("%Y-%m-%d %H:%M:%S")
+    today_cst = now_cst.strftime("%Y-%m-%d")
+    saved = save_exchange_rates(
+        parsed,
+        provider_time=provider_time,
+        source="open_er_api",
+        last_auto_day=today_cst,
+    )
+    logger.info("Daily exchange rates refreshed from open.er-api.com: %s", parsed)
+    return saved
+
+
+def _maybe_daily_rates_refresh() -> None:
+    if not _rates_lock.acquire(blocking=False):
+        return
+    try:
+        current = get_exchange_rates_dict(include_admin=True)
+        if not current.get("auto_daily_enabled"):
+            return
+        today_cst = dt.datetime.now(_CST_TZ).strftime("%Y-%m-%d")
+        if current.get("last_auto_day") == today_cst and current.get("ok"):
+            return
+        refresh_exchange_rates_from_upstream()
+    except Exception:
+        logger.warning("Daily exchange rates auto-refresh failed", exc_info=True)
+    finally:
+        _rates_lock.release()
+
+
+@app.get("/api/v1/rates")
+def get_public_rates(background_tasks: BackgroundTasks) -> dict[str, Any]:
+    """Compact JSON (~160 bytes) daily exchange rates pushed by the server."""
+    current = get_exchange_rates_dict(include_admin=True)
+    today_cst = dt.datetime.now(_CST_TZ).strftime("%Y-%m-%d")
+    if current.get("auto_daily_enabled") and (
+        not current.get("ok") or current.get("last_auto_day") != today_cst
+    ):
+        background_tasks.add_task(_maybe_daily_rates_refresh)
+    return get_exchange_rates_dict(include_admin=False)
 
 
 # --- Shared AI Quota & Proxy Endpoints (Logged-in Users Only) ---
@@ -1838,6 +2026,45 @@ def admin_toggle_registration(req: AdminRegistrationToggleRequest) -> dict[str, 
 @app.get("/api/v1/admin/app-update", dependencies=[Depends(require_admin)])
 def admin_get_app_update() -> dict[str, Any]:
     return _get_app_update_dict()
+
+
+class AdminRatesUpdateRequest(BaseModel):
+    HKD: float = Field(gt=0, le=1000)
+    USD: float = Field(gt=0, le=1000)
+    EUR: float = Field(gt=0, le=1000)
+    GBP: float = Field(gt=0, le=1000)
+
+
+@app.get("/api/v1/admin/rates", dependencies=[Depends(require_admin)])
+def admin_get_rates() -> dict[str, Any]:
+    return get_exchange_rates_dict(include_admin=True)
+
+
+@app.put("/api/v1/admin/rates", dependencies=[Depends(require_admin)])
+def admin_set_rates(req: AdminRatesUpdateRequest) -> dict[str, Any]:
+    rates = {
+        "HKD": _rate_to_micros(req.HKD),
+        "USD": _rate_to_micros(req.USD),
+        "EUR": _rate_to_micros(req.EUR),
+        "GBP": _rate_to_micros(req.GBP),
+    }
+    saved = save_exchange_rates(rates, source="manual")
+    logger.info("Admin updated exchange rates manually: %s", rates)
+    return saved
+
+
+@app.post("/api/v1/admin/rates/refresh", dependencies=[Depends(require_admin)])
+def admin_refresh_rates() -> dict[str, Any]:
+    try:
+        return refresh_exchange_rates_from_upstream()
+    except Exception as exc:
+        logger.exception("Admin exchange rates refresh failed")
+        raise HTTPException(status_code=502, detail=f"拉取汇率失败：{exc}") from exc
+
+
+@app.post("/api/v1/admin/rates/auto", dependencies=[Depends(require_admin)])
+def admin_toggle_rates_auto(req: AdminRegistrationToggleRequest) -> dict[str, Any]:
+    return set_exchange_rates_auto_daily(req.allow)
 
 
 @app.put("/api/v1/admin/app-update", dependencies=[Depends(require_admin)])

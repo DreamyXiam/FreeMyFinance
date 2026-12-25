@@ -400,6 +400,41 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
 
     _maybeRunMonthlyAutoAnalysis();
+    _syncServerRatesIfNeeded();
+  }
+
+  static const _lastServerRateSyncDayKey = 'last_server_rate_sync_day_v1';
+
+  Future<void> _syncServerRatesIfNeeded() async {
+    if (_isDemoMode) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final now = DateTime.now();
+      final today =
+          '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+      if (prefs.getString(_lastServerRateSyncDayKey) == today &&
+          ledger.rateSource == 'server' &&
+          ledger.manualRates.isNotEmpty) {
+        return;
+      }
+      final client = http.Client();
+      try {
+        final remote = await RemoteRateClient(
+          client,
+        ).fetchFromServer(_cloudSync.serverUrl);
+        if (!mounted || _isDemoMode) return;
+        await ledger.setManualRates(
+          remote.rates,
+          source: 'server',
+          providerTime: remote.providerTime,
+        );
+        await prefs.setString(_lastServerRateSyncDayKey, today);
+      } finally {
+        client.close();
+      }
+    } catch (_) {
+      // Silently keep existing rates if offline or server has not published yet.
+    }
   }
 
   bool _runningMonthlyAutoAnalysis = false;
@@ -1617,7 +1652,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           ? '总余额 ¥ ${money(ledger.estimatedCnyCents() ?? 0)}'
                           : (ledger.estimatedCnyCents() == null
                                 ? '未设置全部汇率，无法折合人民币'
-                                : '总余额（参考折合）¥ ${money(ledger.estimatedCnyCents()!)} · ${ledger.rateSource == 'apihz' ? '接口盒子' : '手动汇率'}，非实时'),
+                                : '总余额（参考折合）¥ ${money(ledger.estimatedCnyCents()!)} · ${ledger.rateSource == 'server' ? '服务器每日汇率' : ledger.rateSource == 'apihz' ? '接口盒子' : '手动汇率'}，非实时'),
                     ),
                     const SizedBox(height: 14),
                     MonthlyOverview(
@@ -4597,11 +4632,15 @@ class _RatesPageState extends State<RatesPage> {
   late Map<String, TextEditingController> fields;
   bool busy = false;
   String? fetchedProviderTime;
+  String fetchedSource = 'manual';
   final secureRates = const FlutterSecureStorage();
   @override
   void initState() {
     super.initState();
-    fetchedProviderTime = widget.ledger.rateSource == 'apihz'
+    fetchedSource = widget.ledger.rateSource;
+    fetchedProviderTime =
+        (widget.ledger.rateSource == 'server' ||
+            widget.ledger.rateSource == 'apihz')
         ? widget.ledger.rateProviderTime
         : null;
     fields = {
@@ -4631,7 +4670,7 @@ class _RatesPageState extends State<RatesPage> {
           for (final e in fields.entries)
             if (e.value.text.trim().isNotEmpty) e.key: parseRate(e.value.text)!,
         },
-        source: fetchedProviderTime == null ? 'manual' : 'apihz',
+        source: fetchedProviderTime == null ? 'manual' : fetchedSource,
         providerTime: fetchedProviderTime,
       );
       if (mounted) Navigator.pop(context);
@@ -4641,6 +4680,52 @@ class _RatesPageState extends State<RatesPage> {
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('保存汇率失败')));
       }
+    }
+  }
+
+  Future<void> fetchFromServer() async {
+    setState(() => busy = true);
+    final client = http.Client();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final customUrl = prefs.getString('cloud_sync_server_url_v1')?.trim();
+      final serverUrl = (customUrl != null && customUrl.isNotEmpty)
+          ? customUrl
+          : defaultCloudSyncServerUrl;
+      final result = await RemoteRateClient(client).fetchFromServer(serverUrl);
+      if (!mounted) return;
+      setState(() {
+        for (final e in result.rates.entries) {
+          fields[e.key]?.text = (e.value / 1000000).toStringAsFixed(6);
+        }
+        fetchedProviderTime = result.providerTime;
+        fetchedSource = 'server';
+        busy = false;
+      });
+      await widget.ledger.setManualRates(
+        result.rates,
+        source: 'server',
+        providerTime: result.providerTime,
+      );
+      final now = DateTime.now();
+      await prefs.setString(
+        'last_server_rate_sync_day_v1',
+        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}',
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('已同步服务器每日最新汇率')));
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => busy = false);
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('获取服务器汇率失败，请稍后重试；原汇率未改变')));
+      }
+    } finally {
+      client.close();
     }
   }
 
@@ -4746,6 +4831,7 @@ class _RatesPageState extends State<RatesPage> {
           fields[e.key]?.text = (e.value / 1000000).toStringAsFixed(6);
         }
         fetchedProviderTime = result.providerTime;
+        fetchedSource = 'apihz';
         busy = false;
       });
       ScaffoldMessenger.of(context)
@@ -4770,16 +4856,25 @@ class _RatesPageState extends State<RatesPage> {
       child: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          const Text('输入 1 单位外币折合多少人民币。汇率仅供参考，留空表示未设置。'),
+          const Text('每日汇率默认由服务器统一推送（免配置 API Key），也可手动覆盖保存。'),
           const SizedBox(height: 12),
-          OutlinedButton.icon(
-            onPressed: busy ? null : fetchRates,
-            icon: const Icon(Icons.refresh),
-            label: const Text('从接口盒子获取每日汇率'),
+          FilledButton.tonalIcon(
+            onPressed: busy ? null : fetchFromServer,
+            icon: const Icon(Icons.cloud_download_outlined),
+            label: const Text('从服务器同步每日汇率'),
+          ),
+          const SizedBox(height: 6),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: busy ? null : fetchRates,
+              icon: const Icon(Icons.refresh, size: 17),
+              label: const Text('使用接口盒子（高级备用）'),
+            ),
           ),
           if (fetchedProviderTime != null)
             Text(
-              '来源：接口盒子 · 数据时间：$fetchedProviderTime',
+              '来源：${fetchedSource == 'server' ? '服务器每日汇率' : '接口盒子'} · 数据时间：$fetchedProviderTime',
               style: const TextStyle(color: beMuted, fontSize: 12),
             ),
           if (widget.ledger.ratesUpdatedAt != null)

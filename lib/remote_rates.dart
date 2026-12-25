@@ -28,6 +28,47 @@ class RemoteRateClient {
     return micros;
   }
 
+  Future<RemoteRates> fetchFromServer(String rawServerUrl) async {
+    var base = rawServerUrl.trim();
+    while (base.endsWith('/')) {
+      base = base.substring(0, base.length - 1);
+    }
+    if (base.isEmpty) {
+      throw const FormatException('同步服务地址为空');
+    }
+    final uri = Uri.parse('$base/api/v1/rates');
+    final response = await client.get(uri).timeout(const Duration(seconds: 12));
+    if (response.statusCode != 200) {
+      throw const FormatException('服务器汇率暂不可用');
+    }
+    final data = jsonDecode(utf8.decode(response.bodyBytes));
+    if (data is! Map || data['ok'] != true || data['rates'] is! Map) {
+      throw const FormatException('服务器尚未发布每日汇率');
+    }
+    final rawRates = data['rates'] as Map;
+    final parsed = <String, int>{};
+    for (final currency in _currencies) {
+      final raw = rawRates[currency];
+      if (raw is num && raw > 0) {
+        final micros = raw.round();
+        if (micros <= 0 || micros > 1000000000) {
+          throw const FormatException('服务器汇率超出范围');
+        }
+        parsed[currency] = micros;
+      }
+    }
+    if (parsed.isEmpty) {
+      throw const FormatException('服务器汇率数据为空');
+    }
+    final providerTime = (data['provider_time'] as String? ?? '').trim();
+    return RemoteRates(
+      parsed,
+      providerTime.isNotEmpty
+          ? providerTime
+          : DateTime.now().toIso8601String().substring(0, 19).replaceAll('T', ' '),
+    );
+  }
+
   Future<RemoteRates> fetch(String id, String key) async {
     if (!RegExp(r'^\d{1,20}$').hasMatch(id) ||
         key.isEmpty ||

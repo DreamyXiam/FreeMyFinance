@@ -13,6 +13,7 @@ void main() {
       'last_seen_app_version_v1': '99.0.0',
       'has_seen_initial_auth_v1': true,
       'onboarding_never_show_v1': true,
+        'christmas_2026_auto_shown_v1': true,
     });
     final real = await Ledger.load();
     await real.addAccount(Account(id: 'real-1', name: '真实账户', openingCents: 50000));
@@ -53,6 +54,7 @@ void main() {
       'last_seen_app_version_v1': '99.0.0',
       'has_seen_initial_auth_v1': true,
       'onboarding_never_show_v1': true,
+        'christmas_2026_auto_shown_v1': true,
     });
     final real = await Ledger.load();
     await real.addAccount(Account(id: 'real-1', name: '我的真实金库', openingCents: 123400));

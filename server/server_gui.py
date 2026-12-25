@@ -325,6 +325,7 @@ class ServerGuiApp(tk.Tk):
         for key, label in [
             ("overview", "概览与版本发布"),
             ("ai", "共享 AI 额度"),
+            ("rates", "每日汇率"),
             ("users", "用户管理"),
             ("logs", "运行日志"),
         ]:
@@ -354,12 +355,14 @@ class ServerGuiApp(tk.Tk):
         self.tab_frames: dict[str, tk.Frame] = {
             "overview": tk.Frame(self.body, bg=BG),
             "ai": tk.Frame(self.body, bg=BG),
+            "rates": tk.Frame(self.body, bg=BG),
             "users": tk.Frame(self.body, bg=BG),
             "logs": tk.Frame(self.body, bg=BG),
         }
 
         self._build_overview_tab(self.tab_frames["overview"])
         self._build_ai_tab(self.tab_frames["ai"])
+        self._build_rates_tab(self.tab_frames["rates"])
         self._build_users_tab(self.tab_frames["users"])
         self._build_logs_tab(self.tab_frames["logs"])
         self._switch_tab("overview")
@@ -500,6 +503,136 @@ class ServerGuiApp(tk.Tk):
             state=tk.DISABLED,
         )
         self.txt_health.pack(fill=tk.BOTH, expand=True)
+
+    def _build_rates_tab(self, parent: tk.Frame) -> None:
+        card = _card(parent, padx=20, pady=18)
+        card.pack(fill=tk.X, pady=(0, 12))
+
+        top = tk.Frame(card, bg=CARD)
+        top.pack(fill=tk.X, pady=(0, 4))
+        tk.Label(top, text="每日参考汇率推送（基准：CNY）", font=(FONT_UI, 11, "bold"), bg=CARD, fg=FG).pack(side=tk.LEFT)
+        self.lbl_rates_meta = tk.Label(top, text="加载中...", font=(FONT_UI, 8), bg=CARD, fg=MUTED_FG)
+        self.lbl_rates_meta.pack(side=tk.RIGHT)
+
+        tk.Label(
+            card,
+            text="直接通过 GET /api/v1/rates 向全部客户端推送约 160 字节 JSON；默认免费联网拉取（无需 API Key），也可手动修改后推送。",
+            font=(FONT_UI, 8),
+            bg=CARD,
+            fg=MUTED_FG,
+        ).pack(anchor="w", pady=(0, 12))
+
+        grid = tk.Frame(card, bg=CARD)
+        grid.pack(fill=tk.X, pady=(0, 14))
+        self.rate_entries: dict[str, tk.Entry] = {}
+        labels = [
+            ("HKD", "1 HKD（港币）= CNY"),
+            ("USD", "1 USD（美元）= CNY"),
+            ("EUR", "1 EUR（欧元）= CNY"),
+            ("GBP", "1 GBP（英镑）= CNY"),
+        ]
+        for idx, (code, label) in enumerate(labels):
+            r, c = divmod(idx, 2)
+            cell = tk.Frame(grid, bg=CARD)
+            cell.grid(row=r, column=c, sticky="ew", padx=(0 if c == 0 else 14, 0), pady=4)
+            grid.columnconfigure(c, weight=1)
+            tk.Label(cell, text=label, font=(FONT_UI, 9), bg=CARD, fg=FG, width=20, anchor="w").pack(side=tk.LEFT)
+            ent = _entry(cell, width=16)
+            ent.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=5)
+            self.rate_entries[code] = ent
+
+        btn_row = tk.Frame(card, bg=CARD)
+        btn_row.pack(fill=tk.X)
+        ShadcnButton(btn_row, "保存并推送汇率", self.save_rates_manual, variant="primary").pack(side=tk.LEFT, padx=(0, 8))
+        ShadcnButton(btn_row, "立即联网拉取最新汇率", self.refresh_rates_online, variant="secondary").pack(side=tk.LEFT, padx=(0, 8))
+        self.btn_toggle_rates_auto = ShadcnButton(
+            btn_row,
+            "每日自动拉取：开",
+            self.toggle_rates_auto,
+            variant="outline",
+        )
+        self.btn_toggle_rates_auto.pack(side=tk.LEFT)
+
+        preview_card = _card(parent, padx=18, pady=14)
+        preview_card.pack(fill=tk.BOTH, expand=True)
+        tk.Label(preview_card, text="推送接口 JSON 预览（GET /api/v1/rates）", font=(FONT_UI, 10, "bold"), bg=CARD, fg=FG).pack(anchor="w", pady=(0, 8))
+        self.txt_rates_preview = tk.Text(
+            preview_card,
+            font=(FONT_MONO, 9),
+            bg=BG,
+            fg=FG,
+            relief=tk.FLAT,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            padx=10,
+            pady=8,
+            state=tk.DISABLED,
+        )
+        self.txt_rates_preview.pack(fill=tk.BOTH, expand=True)
+
+    def _refresh_rates_tab(self) -> None:
+        try:
+            d = sync_app.get_exchange_rates_dict(include_admin=True)
+            rates = d.get("rates") or {}
+            for code, ent in self.rate_entries.items():
+                val = rates.get(code)
+                if val:
+                    ent.delete(0, tk.END)
+                    ent.insert(0, f"{val / 1_000_000:.6f}")
+            pt = d.get("provider_time") or "尚未拉取"
+            src = d.get("source") or "server"
+            self.lbl_rates_meta.config(text=f"来源：{src} · 数据时间：{pt}")
+            self.btn_toggle_rates_auto.set_text(
+                "每日自动拉取：开" if d.get("auto_daily_enabled") else "每日自动拉取：关"
+            )
+            pub = sync_app.get_exchange_rates_dict(include_admin=False)
+            self.txt_rates_preview.configure(state=tk.NORMAL)
+            self.txt_rates_preview.delete("1.0", tk.END)
+            self.txt_rates_preview.insert(tk.END, json.dumps(pub, ensure_ascii=False, indent=2))
+            self.txt_rates_preview.configure(state=tk.DISABLED)
+        except Exception:
+            pass
+
+    def save_rates_manual(self) -> None:
+        try:
+            parsed: dict[str, int] = {}
+            for code, ent in self.rate_entries.items():
+                raw = ent.get().strip()
+                if not raw:
+                    continue
+                parsed[code] = sync_app._rate_to_micros(float(raw))
+            if not parsed:
+                messagebox.showwarning("提示", "请至少填写一个币种汇率。")
+                return
+            sync_app.save_exchange_rates(parsed, source="manual")
+            self._refresh_rates_tab()
+            self._refresh_logs()
+            messagebox.showinfo("保存成功", "已保存并推送最新参考汇率！")
+        except Exception as exc:
+            messagebox.showerror("保存失败", str(exc))
+
+    def refresh_rates_online(self) -> None:
+        def _run() -> None:
+            try:
+                sync_app.refresh_exchange_rates_from_upstream()
+                self.after(0, self._refresh_rates_tab)
+                self.after(0, self._refresh_logs)
+                self.after(0, lambda: messagebox.showinfo("拉取成功", "已获取最新每日汇率并立即向客户端推送！"))
+            except Exception as exc:
+                self.after(0, lambda e=exc: messagebox.showerror("拉取失败", str(e)))
+
+        threading.Thread(target=_run, daemon=True).start()
+
+    def toggle_rates_auto(self) -> None:
+        d = sync_app.get_exchange_rates_dict(include_admin=True)
+        next_on = not bool(d.get("auto_daily_enabled"))
+        sync_app.set_exchange_rates_auto_daily(next_on)
+        self._refresh_rates_tab()
+        if next_on:
+            threading.Thread(target=sync_app._maybe_daily_rates_refresh, daemon=True).start()
+            messagebox.showinfo("提示", "已开启每日自动拉取并推送汇率。")
+        else:
+            messagebox.showinfo("提示", "已关闭每日自动拉取汇率。")
 
     def _build_ai_tab(self, parent: tk.Frame) -> None:
         card = _card(parent, padx=20, pady=18)
@@ -908,6 +1041,11 @@ class ServerGuiApp(tk.Tk):
             last_ts = int(st.get("last_backup_at") or 0)
             if time.time() - last_ts >= 86400:
                 threading.Thread(target=sync_app._maybe_24h_webdav_auto_backup, daemon=True).start()
+        rt = sync_app.get_exchange_rates_dict(include_admin=True)
+        if rt.get("auto_daily_enabled"):
+            today_cst = sync_app.dt.datetime.now(sync_app._CST_TZ).strftime("%Y-%m-%d")
+            if not rt.get("ok") or rt.get("last_auto_day") != today_cst:
+                threading.Thread(target=sync_app._maybe_daily_rates_refresh, daemon=True).start()
         self.after(2500, self._poll_tick)
 
     def _refresh_all(self) -> None:
@@ -916,6 +1054,7 @@ class ServerGuiApp(tk.Tk):
         self._refresh_logs()
         self._load_app_update_fields()
         self._load_shared_ai_fields()
+        self._refresh_rates_tab()
 
     # --- App Update Publisher ---
 

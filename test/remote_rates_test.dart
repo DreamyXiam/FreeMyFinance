@@ -56,4 +56,33 @@ void main() {
       throwsFormatException,
     );
   });
+
+  test('fetchFromServer parses compact daily server rates JSON', () async {
+    final client = MockClient((r) async {
+      expect(r.method, 'GET');
+      expect(r.url.path, '/api/v1/rates');
+      return http.Response(
+        jsonEncode({
+          'ok': true,
+          'base': 'CNY',
+          'rates': {
+            'HKD': 923456,
+            'USD': 7250123,
+            'EUR': 7850456,
+            'GBP': 9180789,
+          },
+          'provider_time': '2026-12-25 08:00:00',
+          'source': 'open_er_api',
+        }),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    });
+    final res = await RemoteRateClient(
+      client,
+    ).fetchFromServer('http://example.invalid:4433/');
+    expect(res.rates['HKD'], 923456);
+    expect(res.rates['USD'], 7250123);
+    expect(res.providerTime, '2026-12-25 08:00:00');
+  });
 }
