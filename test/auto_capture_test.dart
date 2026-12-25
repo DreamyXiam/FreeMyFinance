@@ -631,6 +631,34 @@ void main() {
     expect(alipayBath.first.merchant, '重庆汇贤优策科技有限公司 - 洗浴服务-奉贤7号楼1单元6层605号');
     expect(alipayBath.first.paymentMethod, '工商银行储蓄卡(0990)');
     expect(alipayBath.first.suggestedCategory, '生活服务');
+
+    // End-to-end: synthesized strings from Android PaymentAccessibilityService.kt
+    // (with spaces around "-", digits like "946283", and length > 24)
+    final synthWechat = PaymentNotificationParser.parse(
+      RawCapturedNotification(
+        id: 'synth-1',
+        packageName: CaptureSource.wechat.packageName,
+        title: '微信支付',
+        text: '微信支付：向蜜雪冰城股份有限公司 - 蜜雪冰城946283店付款¥8.80（工商银行储蓄卡(0990)）',
+        postTime: DateTime(2026, 12, 25, 14, 22),
+      ),
+    )!;
+    expect(synthWechat.merchant, '蜜雪冰城股份有限公司 - 蜜雪冰城946283店');
+    expect(synthWechat.cents, 880);
+    expect(synthWechat.paymentMethod, '工商银行储蓄卡(0990)');
+
+    final synthAlipay = PaymentNotificationParser.parse(
+      RawCapturedNotification(
+        id: 'synth-2',
+        packageName: CaptureSource.alipay.packageName,
+        title: '支付宝通知',
+        text: '支付宝：向重庆汇贤优策科技有限公司 - 洗浴服务-奉贤7号楼1单元6层605号付款¥0.20（工商银行储蓄卡(0990)）',
+        postTime: DateTime(2026, 12, 25, 15, 39),
+      ),
+    )!;
+    expect(synthAlipay.merchant, '重庆汇贤优策科技有限公司 - 洗浴服务-奉贤7号楼1单元6层605号');
+    expect(synthAlipay.cents, 20);
+    expect(synthAlipay.paymentMethod, '工商银行储蓄卡(0990)');
   });
 
   test('preferredScreenshotEngine and AiScreenshotRecognizer parse JSON output', () {
