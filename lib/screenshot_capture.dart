@@ -291,6 +291,9 @@ class LocalOcrBillParser {
 
   static const _uiNoise = {
     '全部账单', '账单详情', '交易详情', '支付详情', '订单信息', '交易单号', '商户单号',
+    '订单号', '商家订单号', '收单机构', '交易服务', '账单管理', '支付奖励', '标签',
+    '计入收支', '发起群收款', '申请电子凭证', '管理扣费服务', '小程序', '畅饮一杯',
+    '服务', '会员', '喜欢', '请选择', '添加', '本服务由财付通提供',
     '当前状态', '支付时间', '创建时间', '付款时间', '转账时间', '收钱时间', '支付方式',
     '付款方式', '商品说明', '商品', '商户全称', '收款方全称', '收款方', '交易对方',
     '对方账户', '账单服务', '对订单有疑惑', '联系收款方', '常见问题', '在此商户的交易',
@@ -382,6 +385,7 @@ class LocalOcrBillParser {
     final merchant = _extractMerchant(lines, amountIndex, source);
     final paymentMethod = _extractPaymentMethod(lines, source);
     final billDate = _extractBillDate(lines, now);
+    final billCategory = _extractLabeledValue(lines, const ['账单分类']);
 
     return ParsedPayment(
       id: 'ocr-${now.microsecondsSinceEpoch}',
@@ -393,8 +397,10 @@ class LocalOcrBillParser {
       rawTitle: '${source.label}截图识别',
       rawText:
           '$merchant · ${income ? '收入' : '支出'} ¥${(cents / 100).toStringAsFixed(2)}'
-          '${paymentMethod.isNotEmpty ? '（$paymentMethod）' : ''}',
+          '${paymentMethod.isNotEmpty ? '（$paymentMethod）' : ''}'
+          '${billCategory.isNotEmpty ? ' · 分类：$billCategory' : ''}',
       capturedAt: billDate,
+      suggestedCategory: billCategory.isEmpty ? null : billCategory,
     );
   }
 
@@ -579,12 +585,13 @@ class LocalOcrBillParser {
       ),
       '',
     );
+    s = s.replaceFirst(RegExp(r'\s*[>›»]\s*$'), '');
     return s.trim();
   }
 
   static bool _isValidMerchant(String text) {
     final s = text.trim();
-    if (s.length < 2 || s.length > 32) return false;
+    if (s.length < 2 || s.length > 64) return false;
     if (_uiNoise.contains(s)) return false;
     if (s.startsWith('¥') || s.startsWith('￥')) return false;
     // Filter status-bar artifacts (clock, signal, battery %, carrier).

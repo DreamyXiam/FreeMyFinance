@@ -535,6 +535,104 @@ void main() {
     expect(mergedWechat.first.capturedAt, DateTime(2026, 12, 8, 8, 15, 0));
   });
 
+  test('LocalOcrBillParser parses 4 real WeChat & Alipay bill screenshots accurately', () {
+    final wechatMixue = LocalOcrBillParser.parseLines([
+      '蜜雪冰城',
+      '交易详情',
+      '-8.80',
+      '蜜雪冰城',
+      '当前状态',
+      '支付成功',
+      '支付时间',
+      '2026年12月25日 14:22:28',
+      '商品',
+      '蜜雪冰城946283店',
+      '商户全称',
+      '蜜雪冰城股份有限公司',
+      '收单机构',
+      '上海富友支付服务股份有限公司',
+      '支付方式',
+      '工商银行储蓄卡(0990)',
+      '交易单号',
+      '4500000401202612256839588812',
+    ], now: DateTime(2026, 12, 25));
+    expect(wechatMixue.length, 1);
+    expect(wechatMixue.first.source, CaptureSource.wechat);
+    expect(wechatMixue.first.cents, 880);
+    expect(wechatMixue.first.merchant, '蜜雪冰城股份有限公司 - 蜜雪冰城946283店');
+    expect(wechatMixue.first.paymentMethod, '工商银行储蓄卡(0990)');
+    expect(wechatMixue.first.capturedAt, DateTime(2026, 12, 25, 14, 22, 28));
+
+    final wechatVending = LocalOcrBillParser.parseLines([
+      '全部账单',
+      '先购后付',
+      '-14.80',
+      '当前状态',
+      '支付成功',
+      '支付时间',
+      '2026年12月24日 15:37:29',
+      '商品',
+      '先购后付',
+      '商户全称',
+      '内蒙古数科数字营销有限公司',
+      '收单机构',
+      '财付通支付科技有限公司',
+      '支付方式',
+      '零钱',
+    ], now: DateTime(2026, 12, 25));
+    expect(wechatVending.length, 1);
+    expect(wechatVending.first.source, CaptureSource.wechat);
+    expect(wechatVending.first.cents, 1480);
+    expect(wechatVending.first.merchant, '内蒙古数科数字营销有限公司 - 先购后付');
+    expect(wechatVending.first.paymentMethod, '零钱');
+
+    final alipayCloud = LocalOcrBillParser.parseLines([
+      '账单详情',
+      '阿里云',
+      '-1.75',
+      '交易成功',
+      '支付时间',
+      '2026-12-19 17:52:50',
+      '付款方式',
+      '工商银行储蓄卡(0990) >',
+      '商品说明',
+      '阿里云服务购买',
+      '收款方全称',
+      '阿里云计算有限公司',
+      '账单分类',
+      '日用百货 >',
+    ], now: DateTime(2026, 12, 25));
+    expect(alipayCloud.length, 1);
+    expect(alipayCloud.first.source, CaptureSource.alipay);
+    expect(alipayCloud.first.cents, 175);
+    expect(alipayCloud.first.merchant, '阿里云计算有限公司 - 阿里云服务购买');
+    expect(alipayCloud.first.paymentMethod, '工商银行储蓄卡(0990)');
+    expect(alipayCloud.first.suggestedCategory, '日用百货');
+
+    final alipayBath = LocalOcrBillParser.parseLines([
+      '账单详情',
+      '重庆汇贤优策科技有限公司',
+      '-0.20',
+      '交易成功',
+      '支付时间',
+      '2026-12-25 15:39:34',
+      '付款方式',
+      '工商银行储蓄卡(0990) >',
+      '商品说明',
+      '洗浴服务-奉贤7号楼1单元6层605号',
+      '收款方全称',
+      '重庆汇贤优策科技有限公司',
+      '账单分类',
+      '生活服务 >',
+    ], now: DateTime(2026, 12, 25));
+    expect(alipayBath.length, 1);
+    expect(alipayBath.first.source, CaptureSource.alipay);
+    expect(alipayBath.first.cents, 20);
+    expect(alipayBath.first.merchant, '重庆汇贤优策科技有限公司 - 洗浴服务-奉贤7号楼1单元6层605号');
+    expect(alipayBath.first.paymentMethod, '工商银行储蓄卡(0990)');
+    expect(alipayBath.first.suggestedCategory, '生活服务');
+  });
+
   test('preferredScreenshotEngine and AiScreenshotRecognizer parse JSON output', () {
     expect(preferredScreenshotEngine(null), ScreenshotEngine.localOcr);
     expect(preferredScreenshotEngine('ai'), ScreenshotEngine.ai);
