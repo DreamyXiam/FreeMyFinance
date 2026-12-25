@@ -1866,8 +1866,15 @@ def sync_meta(user: sqlite3.Row = Depends(get_current_user)) -> dict[str, Any]:
 def push_ledger(
     req: LedgerPushRequest,
     background_tasks: BackgroundTasks,
+    request: Request,
     user: sqlite3.Row = Depends(get_current_user),
+    x_app_version: str | None = Header(default=None),
 ) -> dict[str, Any]:
+    _record_user_client_meta_async(
+        int(user["id"]),
+        _extract_client_ip(request),
+        x_app_version or "",
+    )
     raw_bytes = len(req.payload.encode("utf-8"))
     if raw_bytes == 0 or raw_bytes > MAX_PAYLOAD_BYTES:
         raise HTTPException(status_code=413, detail="账本数据大小超出限制")

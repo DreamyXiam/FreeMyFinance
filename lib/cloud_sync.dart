@@ -743,6 +743,7 @@ class CloudSyncController extends ChangeNotifier {
               headers: {
                 'Content-Type': 'application/json',
                 'Authorization': 'Bearer $_jwtToken',
+                'X-App-Version': appVersion,
               },
               body: jsonEncode({'avatar': avatar}),
             )
@@ -1063,6 +1064,7 @@ class CloudSyncController extends ChangeNotifier {
               headers: {
                 'Content-Type': 'application/json',
                 'Authorization': 'Bearer $_jwtToken',
+                'X-App-Version': appVersion,
               },
               body: jsonEncode({
                 'payload': backupJson,
