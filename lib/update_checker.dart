@@ -4,7 +4,7 @@ import 'package:http/http.dart' as http;
 
 import 'cloud_sync.dart';
 
-const appVersion = '1.1.2';
+const appVersion = '1.2.0';
 
 enum UpdateSource { server, github, markdown }
 

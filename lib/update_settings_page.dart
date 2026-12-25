@@ -31,6 +31,8 @@ class _UpdateSettingsPageState extends State<UpdateSettingsPage> {
           );
           if (storedUrl != null &&
               storedUrl.isNotEmpty &&
+              storedUrl != 'http://8.133.211.34:4433' &&
+              !storedUrl.contains('sync.dexyumc0.bond') &&
               storedUrl != 'https://sync.sitmc.club' &&
               !storedUrl.contains('frp-six.com:42599')) {
             serverUrl = storedUrl;
