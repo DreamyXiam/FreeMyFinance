@@ -593,9 +593,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   void _syncHomeWidget() {
-    if (_isDemoMode) return;
     final snapshot = HomeWidgetSnapshot.fromLedger(
-      widget.ledger,
+      ledger,
       showBalances: _showAccountBalances,
       currency: 'CNY',
     );
@@ -761,6 +760,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         displayCurrency = 'CNY';
         tab = 0;
       });
+      _syncHomeWidget();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('已进入演示模式：所有操作仅在内存生效，不会影响真实数据')),
       );
