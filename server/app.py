@@ -1122,36 +1122,37 @@ def set_exchange_rates_auto_daily(enabled: bool) -> dict[str, Any]:
 
 
 def refresh_exchange_rates_from_upstream() -> dict[str, Any]:
-    """Fetch free daily CNY-based rates from open.er-api.com (no API key required)."""
-    url = "https://open.er-api.com/v6/latest/CNY"
+    """Fetch free daily CNY-based rates from Frankfurter (ECB reference rates, no API key required)."""
+    url = "https://api.frankfurter.dev/v1/latest?base=CNY&symbols=HKD,USD,EUR,GBP"
     req = urllib.request.Request(
         url,
         headers={"User-Agent": f"FreeMyFinance-Sync/{APP_VERSION}"},
     )
     with urllib.request.urlopen(req, timeout=20, context=_build_webdav_ssl_context()) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-    if not isinstance(data, dict) or data.get("result") != "success":
-        raise RuntimeError("上游汇率服务返回异常结果")
+    if not isinstance(data, dict) or data.get("base") != "CNY":
+        raise RuntimeError("Frankfurter 汇率服务返回异常结果")
     raw_rates = data.get("rates")
     if not isinstance(raw_rates, dict):
-        raise RuntimeError("上游汇率数据格式无效")
+        raise RuntimeError("Frankfurter 汇率数据格式无效")
     parsed: dict[str, int] = {}
     for code in _RATES_CURRENCIES:
         inv = raw_rates.get(code)
         if inv is None or float(inv) <= 0:
-            raise RuntimeError(f"上游缺少 {code} 汇率")
-        # open.er-api gives 1 CNY = inv <code> -> 1 <code> = (1 / inv) CNY
+            raise RuntimeError(f"Frankfurter 缺少 {code} 汇率")
+        # Frankfurter gives 1 CNY = inv <code> -> 1 <code> = (1 / inv) CNY
         parsed[code] = _rate_to_micros(1.0 / float(inv))
     now_cst = dt.datetime.now(_CST_TZ)
-    provider_time = now_cst.strftime("%Y-%m-%d %H:%M:%S")
+    rate_date = str(data.get("date") or now_cst.strftime("%Y-%m-%d")).strip()
+    provider_time = f"{rate_date} {now_cst.strftime('%H:%M:%S')}"
     today_cst = now_cst.strftime("%Y-%m-%d")
     saved = save_exchange_rates(
         parsed,
         provider_time=provider_time,
-        source="open_er_api",
+        source="frankfurter",
         last_auto_day=today_cst,
     )
-    logger.info("Daily exchange rates refreshed from open.er-api.com: %s", parsed)
+    logger.info("Daily exchange rates refreshed from Frankfurter (%s): %s", rate_date, parsed)
     return saved
 
 
