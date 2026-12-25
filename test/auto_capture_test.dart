@@ -322,6 +322,44 @@ void main() {
       ),
       isNot('餐饮'),
     );
+
+    // Official WeChat Pay MCC codes and category labels
+    expect(
+      PaymentNotificationParser.guessCategory(
+        '某店铺',
+        '商户类别代码: 5814 快餐店',
+        income: false,
+        availableCategories: ledger.categoriesFor(false),
+      ),
+      '餐饮',
+    );
+    expect(
+      PaymentNotificationParser.guessCategory(
+        '某店铺',
+        'MCC 7523',
+        income: false,
+        availableCategories: ledger.categoriesFor(false),
+      ),
+      '交通',
+    );
+    expect(
+      PaymentNotificationParser.guessCategory(
+        '某店铺',
+        '行业编码: 8062',
+        income: false,
+        availableCategories: ledger.categoriesFor(false),
+      ),
+      '医疗',
+    );
+    expect(
+      PaymentNotificationParser.guessCategory(
+        '福奈特干洗店',
+        '洗衣消费',
+        income: false,
+        availableCategories: ledger.categoriesFor(false),
+      ),
+      '购物',
+    );
   });
 
   testWidgets('AutoCapturePage confirms pending capture into ledger and learns rule', (t) async {
