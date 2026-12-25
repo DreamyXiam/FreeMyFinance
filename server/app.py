@@ -760,7 +760,11 @@ def _backup_encrypted_snapshot_to_webdav(user_id: int, revision: int, blob: byte
         logger.warning("WebDAV off-site backup failed for user=%s rev=%s", user_id, revision, exc_info=True)
 
 
-def get_current_user(authorization: str | None = Header(default=None)) -> sqlite3.Row:
+def get_current_user(
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_app_version: str | None = Header(default=None),
+) -> sqlite3.Row:
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(status_code=401, detail="请先登录云账号")
     token = authorization[7:].strip()
@@ -773,6 +777,20 @@ def get_current_user(authorization: str | None = Header(default=None)) -> sqlite
         raise HTTPException(status_code=403, detail="该账号已被管理员冻结")
     if int(row["token_version"]) != int(claims.get("tv", -1)):
         raise HTTPException(status_code=401, detail="登录状态已失效，请重新登录")
+    client_ip = _extract_client_ip(request)
+    clean_ver = (x_app_version or "").strip().lstrip("vV")[:32]
+    row_keys = row.keys()
+    cur_ip = (row["last_login_ip"] if "last_login_ip" in row_keys else "") or ""
+    cur_region = (row["last_login_region"] if "last_login_region" in row_keys else "") or ""
+    cur_ver = (row["last_app_version"] if "last_app_version" in row_keys else "") or ""
+    need_ip = bool(client_ip) and (client_ip != cur_ip or not cur_region)
+    need_ver = bool(clean_ver) and clean_ver != cur_ver
+    if need_ip or need_ver:
+        _record_user_client_meta_async(
+            int(row["id"]),
+            client_ip if need_ip else "",
+            clean_ver if need_ver else "",
+        )
     return row
 
 
@@ -1084,7 +1102,7 @@ _ip_region_lock = threading.Lock()
 
 def _lookup_ip_region(ip: str) -> str:
     clean = (ip or "").strip()
-    if not clean or clean in ("unknown", "127.0.0.1", "::1") or clean.startswith(
+    if not clean or clean in ("unknown", "127.0.0.1", "::1", "testclient") or clean.startswith(
         ("10.", "192.168.", "172.16.", "172.17.", "172.18.", "172.19.", "172.2", "172.30.", "172.31.")
     ):
         return "内网/本机" if clean else ""
@@ -1107,11 +1125,12 @@ def _lookup_ip_region(ip: str) -> str:
             region = " ".join(parts)
     except Exception:
         region = ""
-    if region:
-        with _ip_region_lock:
-            if len(_ip_region_cache) > 2000:
-                _ip_region_cache.clear()
-            _ip_region_cache[clean] = (now, region)
+    with _ip_region_lock:
+        if len(_ip_region_cache) > 2000:
+            _ip_region_cache.clear()
+        # Cache empty lookup results for 10 minutes to avoid hammering upstream.
+        cache_ts = now if region else now - 86400 + 600
+        _ip_region_cache[clean] = (cache_ts, region)
     return region
 
 
@@ -1721,7 +1740,11 @@ def login(
 
 
 @app.post("/api/v1/auth/reset-password")
-def reset_password(req: ResetPasswordRequest) -> dict[str, Any]:
+def reset_password(
+    req: ResetPasswordRequest,
+    request: Request,
+    x_app_version: str | None = Header(default=None),
+) -> dict[str, Any]:
     email = _normalize_email(req.email)
     pw_hash, pw_salt = _hash_password(req.new_password)
     with get_db() as db:
@@ -1739,6 +1762,7 @@ def reset_password(req: ResetPasswordRequest) -> dict[str, Any]:
         updated = db.execute("SELECT * FROM users WHERE id = ?", (int(row["id"]),)).fetchone()
 
     _clear_login_failures(f"acct:{email}")
+    _record_user_client_meta_async(int(updated["id"]), _extract_client_ip(request), x_app_version or "")
     logger.info("Password reset via OTP for user id=%s email=%s", updated["id"], email)
     token = _issue_token(int(updated["id"]), updated["email"], next_tv)
     return {"token": token, "user": _user_dict(updated)}
@@ -1868,15 +1892,8 @@ def sync_meta(user: sqlite3.Row = Depends(get_current_user)) -> dict[str, Any]:
 def push_ledger(
     req: LedgerPushRequest,
     background_tasks: BackgroundTasks,
-    request: Request,
     user: sqlite3.Row = Depends(get_current_user),
-    x_app_version: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    _record_user_client_meta_async(
-        int(user["id"]),
-        _extract_client_ip(request),
-        x_app_version or "",
-    )
     raw_bytes = len(req.payload.encode("utf-8"))
     if raw_bytes == 0 or raw_bytes > MAX_PAYLOAD_BYTES:
         raise HTTPException(status_code=413, detail="账本数据大小超出限制")

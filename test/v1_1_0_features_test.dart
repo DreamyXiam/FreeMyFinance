@@ -16,6 +16,7 @@ import 'package:free_my_finance/ledger.dart';
 import 'package:free_my_finance/main.dart';
 import 'package:free_my_finance/my_page.dart';
 import 'package:free_my_finance/theme_controller.dart';
+import 'package:free_my_finance/update_checker.dart';
 
 class _MemVault implements CloudSecretVault {
   final Map<String, String> _m = {};
@@ -343,5 +344,140 @@ void main() {
       scrollable: verticalScrollableIn(find.byType(MyPageScreen)),
     );
     expect(find.text('外观、主题与桌面图标'), findsOneWidget);
+  });
+
+  test('CloudSyncController sends X-App-Version on auth, profile, AI, and sync requests', () async {
+    SharedPreferences.setMockInitialValues({});
+    final recorded = <String, String?>{};
+    final sampleBackup = (await Ledger.load()).exportBackup(forCloudSync: true);
+
+    http.Response jsonResp(Map<String, dynamic> data, [int code = 200]) =>
+        http.Response.bytes(
+          utf8.encode(jsonEncode(data)),
+          code,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+
+    final mockClient = MockClient((req) async {
+      recorded['${req.method} ${req.url.path}'] = req.headers['X-App-Version'];
+      switch ('${req.method} ${req.url.path}') {
+        case 'POST /api/v1/auth/send-code':
+          return jsonResp({'ok': true, 'dev_code': '123456'});
+        case 'POST /api/v1/auth/register':
+        case 'POST /api/v1/auth/login':
+        case 'POST /api/v1/auth/reset-password':
+          return jsonResp({
+            'token': 'jwt-ver-token',
+            'user': {
+              'id': 1,
+              'email': 'ver@sitmc.club',
+              'nickname': '测试员',
+              'avatar': 'preset:cat',
+            },
+          });
+        case 'PATCH /api/v1/auth/profile':
+          return jsonResp({
+            'user': {
+              'id': 1,
+              'email': 'ver@sitmc.club',
+              'nickname': '新昵称',
+              'avatar': 'preset:dog',
+            },
+          });
+        case 'GET /api/v1/sync/meta':
+          return jsonResp({
+            'has_data': true,
+            'latest_revision': 1,
+            'account_count': 0,
+            'entry_count': 0,
+            'bookkeeping_days': 0,
+            'updated_at': 1797078000,
+            'snapshots': const [],
+          });
+        case 'PUT /api/v1/sync/ledger':
+          return jsonResp({'ok': true, 'revision': 2, 'updated_at': 1797078001});
+        case 'GET /api/v1/sync/ledger':
+          return jsonResp({
+            'revision': 2,
+            'updated_at': 1797078001,
+            'bookkeeping_days': 1,
+            'payload': sampleBackup,
+            'rules_json': '[]',
+            'settings_json': '',
+          });
+        case 'GET /api/v1/ai/quota':
+          return jsonResp({
+            'enabled': true,
+            'configured': true,
+            'model': 'deepseek-flash',
+            'month': '2026-12',
+            'used': 1,
+            'limit': 10,
+            'remaining': 9,
+          });
+        case 'POST /api/v1/ai/chat':
+          return jsonResp({
+            'choices': const [],
+            '_quota': {
+              'month': '2026-12',
+              'used': 2,
+              'limit': 10,
+              'remaining': 8,
+            },
+          });
+        default:
+          return http.Response('not found', 404);
+      }
+    });
+
+    final sync = CloudSyncController(client: mockClient, vault: _MemVault());
+    await sync.initialize();
+    final ledger = await Ledger.load();
+
+    await sync.sendEmailCode(emailAddress: 'ver@sitmc.club', purpose: 'register');
+    await sync.registerWithEmail(
+      emailAddress: 'ver@sitmc.club',
+      code: '123456',
+      password: 'Password123!',
+    );
+    await sync.loginWithEmail(
+      emailAddress: 'ver@sitmc.club',
+      password: 'Password123!',
+    );
+    await sync.resetPasswordWithEmail(
+      emailAddress: 'ver@sitmc.club',
+      code: '123456',
+      newPassword: 'Password456!',
+    );
+    await sync.updateNickname('新昵称');
+    await sync.updateAvatar('preset:dog');
+    await sync.fetchMeta();
+    await sync.pushLedger(ledger);
+    await sync.pullAndRestore(ledger);
+    await sync.fetchSharedAiQuota();
+    await sync.callSharedAiChat(
+      messages: const [
+        {'role': 'user', 'content': 'hi'},
+      ],
+    );
+
+    for (final endpoint in const [
+      'POST /api/v1/auth/send-code',
+      'POST /api/v1/auth/register',
+      'POST /api/v1/auth/login',
+      'POST /api/v1/auth/reset-password',
+      'PATCH /api/v1/auth/profile',
+      'GET /api/v1/sync/meta',
+      'PUT /api/v1/sync/ledger',
+      'GET /api/v1/sync/ledger',
+      'GET /api/v1/ai/quota',
+      'POST /api/v1/ai/chat',
+    ]) {
+      expect(
+        recorded[endpoint],
+        appVersion,
+        reason: '$endpoint should include X-App-Version header',
+      );
+    }
   });
 }

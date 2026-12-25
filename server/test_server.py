@@ -395,6 +395,75 @@ class SyncServerTest(unittest.TestCase):
         self.assertEqual(r_ov_after.json()["user_count"], 0)
         self.assertEqual(r_ov_after.json()["snapshot_count"], 0)
 
+    def test_03_client_app_version_recorded_across_endpoints(self) -> None:
+        import time
+
+        def _get_ver(target_email: str) -> str:
+            for _ in range(30):
+                with sync_app.get_db() as db:
+                    row = db.execute(
+                        "SELECT last_app_version FROM users WHERE email = ?",
+                        (target_email,),
+                    ).fetchone()
+                if row and row["last_app_version"]:
+                    return str(row["last_app_version"])
+                time.sleep(0.05)
+            return ""
+
+        def _wait_ver(target_email: str, expected: str) -> str:
+            for _ in range(30):
+                with sync_app.get_db() as db:
+                    row = db.execute(
+                        "SELECT last_app_version FROM users WHERE email = ?",
+                        (target_email,),
+                    ).fetchone()
+                if row and str(row["last_app_version"] or "") == expected:
+                    return expected
+                time.sleep(0.05)
+            return _get_ver(target_email)
+
+        email = "versioncheck@sitmc.club"
+        r_code = self.client.post(
+            "/api/v1/auth/send-code",
+            json={"email": email, "purpose": "register"},
+            headers={"X-App-Version": "1.2.0"},
+        )
+        self.assertEqual(r_code.status_code, 200)
+        code = r_code.json()["dev_code"]
+
+        r_reg = self.client.post(
+            "/api/v1/auth/register",
+            json={"email": email, "code": code, "password": "Password123!"},
+            headers={"X-App-Version": "1.2.0"},
+        )
+        self.assertEqual(r_reg.status_code, 200)
+        self.assertEqual(_wait_ver(email, "1.2.0"), "1.2.0")
+
+        r_login = self.client.post(
+            "/api/v1/auth/login",
+            json={"email": email, "password": "Password123!"},
+            headers={"X-App-Version": "1.2.1"},
+        )
+        self.assertEqual(r_login.status_code, 200)
+        token = r_login.json()["token"]
+        self.assertEqual(_wait_ver(email, "1.2.1"), "1.2.1")
+
+        # Authenticated endpoints (e.g. /api/v1/sync/meta, /api/v1/auth/profile) update version via get_current_user
+        r_meta = self.client.get(
+            "/api/v1/sync/meta",
+            headers={"Authorization": f"Bearer {token}", "X-App-Version": "1.2.2"},
+        )
+        self.assertEqual(r_meta.status_code, 200)
+        self.assertEqual(_wait_ver(email, "1.2.2"), "1.2.2")
+
+        r_prof = self.client.patch(
+            "/api/v1/auth/profile",
+            headers={"Authorization": f"Bearer {token}", "X-App-Version": "1.2.3"},
+            json={"nickname": "版本测试"},
+        )
+        self.assertEqual(r_prof.status_code, 200)
+        self.assertEqual(_wait_ver(email, "1.2.3"), "1.2.3")
+
 
 if __name__ == "__main__":
     unittest.main()

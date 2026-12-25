@@ -255,6 +255,14 @@ class CloudSyncController extends ChangeNotifier {
       _jwtToken != null &&
       _jwtToken!.isNotEmpty;
 
+  Map<String, String> _apiHeaders({bool json = false, bool auth = false}) {
+    return <String, String>{
+      if (json) 'Content-Type': 'application/json',
+      if (auth) 'Authorization': 'Bearer $_jwtToken',
+      'X-App-Version': appVersion,
+    };
+  }
+
   Future<SharedAiQuota> fetchSharedAiQuota() async {
     if (!isAccountLoggedIn) {
       throw const CloudSyncException('请先登录云同步账号以使用每月免费 AI 额度');
@@ -262,7 +270,7 @@ class CloudSyncController extends ChangeNotifier {
     final resp = await _client
         .get(
           Uri.parse('$serverUrl/api/v1/ai/quota'),
-          headers: {'Authorization': 'Bearer $_jwtToken'},
+          headers: _apiHeaders(auth: true),
         )
         .timeout(const Duration(seconds: 10));
     if (resp.statusCode != 200) {
@@ -292,10 +300,7 @@ class CloudSyncController extends ChangeNotifier {
     final resp = await _client
         .post(
           Uri.parse('$serverUrl/api/v1/ai/chat'),
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer $_jwtToken',
-          },
+          headers: _apiHeaders(json: true, auth: true),
           body: jsonEncode(payload),
         )
         .timeout(const Duration(seconds: 50));
@@ -562,7 +567,7 @@ class CloudSyncController extends ChangeNotifier {
     final resp = await _client
         .post(
           Uri.parse('$serverUrl/api/v1/auth/send-code'),
-          headers: {'Content-Type': 'application/json'},
+          headers: _apiHeaders(json: true),
           body: jsonEncode({
             'email': emailAddress.trim(),
             'purpose': purpose,
@@ -588,7 +593,7 @@ class CloudSyncController extends ChangeNotifier {
     final resp = await _client
         .post(
           Uri.parse('$serverUrl/api/v1/auth/register'),
-          headers: {'Content-Type': 'application/json'},
+          headers: _apiHeaders(json: true),
           body: jsonEncode({
             'email': emailAddress.trim(),
             'code': code.trim(),
@@ -614,7 +619,7 @@ class CloudSyncController extends ChangeNotifier {
     final resp = await _client
         .post(
           Uri.parse('$serverUrl/api/v1/auth/login'),
-          headers: {'Content-Type': 'application/json'},
+          headers: _apiHeaders(json: true),
           body: jsonEncode({
             'email': emailAddress.trim(),
             'password': password,
@@ -643,7 +648,7 @@ class CloudSyncController extends ChangeNotifier {
     final resp = await _client
         .post(
           Uri.parse('$serverUrl/api/v1/auth/reset-password'),
-          headers: {'Content-Type': 'application/json'},
+          headers: _apiHeaders(json: true),
           body: jsonEncode({
             'email': emailAddress.trim(),
             'code': code.trim(),
@@ -672,10 +677,7 @@ class CloudSyncController extends ChangeNotifier {
       final resp = await _client
           .patch(
             Uri.parse('$serverUrl/api/v1/auth/profile'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $_jwtToken',
-            },
+            headers: _apiHeaders(json: true, auth: true),
             body: jsonEncode({'nickname': trimmed}),
           )
           .timeout(const Duration(seconds: 10));
@@ -696,10 +698,7 @@ class CloudSyncController extends ChangeNotifier {
       final resp = await _client
           .patch(
             Uri.parse('$serverUrl/api/v1/auth/profile'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $_jwtToken',
-            },
+            headers: _apiHeaders(json: true, auth: true),
             body: jsonEncode({'avatar': trimmed}),
           )
           .timeout(const Duration(seconds: 15));
@@ -740,11 +739,7 @@ class CloudSyncController extends ChangeNotifier {
         _client
             .patch(
               Uri.parse('$serverUrl/api/v1/auth/profile'),
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': 'Bearer $_jwtToken',
-                'X-App-Version': appVersion,
-              },
+              headers: _apiHeaders(json: true, auth: true),
               body: jsonEncode({'avatar': avatar}),
             )
             .catchError((_) => http.Response('', 500)),
@@ -838,7 +833,7 @@ class CloudSyncController extends ChangeNotifier {
       final resp = await _client
           .get(
             Uri.parse('$serverUrl/api/v1/sync/meta'),
-            headers: {'Authorization': 'Bearer $_jwtToken'},
+            headers: _apiHeaders(auth: true),
           )
           .timeout(const Duration(seconds: 12));
       if (resp.statusCode != 200) {
@@ -1061,11 +1056,7 @@ class CloudSyncController extends ChangeNotifier {
         final resp = await _client
             .put(
               Uri.parse('$serverUrl/api/v1/sync/ledger'),
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': 'Bearer $_jwtToken',
-                'X-App-Version': appVersion,
-              },
+              headers: _apiHeaders(json: true, auth: true),
               body: jsonEncode({
                 'payload': backupJson,
                 'rules_json': rulesJson,
@@ -1149,7 +1140,7 @@ class CloudSyncController extends ChangeNotifier {
         final resp = await _client
             .get(
               Uri.parse('$serverUrl/api/v1/sync/ledger$query'),
-              headers: {'Authorization': 'Bearer $_jwtToken'},
+              headers: _apiHeaders(auth: true),
             )
             .timeout(const Duration(seconds: 20));
         if (resp.statusCode != 200) {
