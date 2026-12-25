@@ -2,6 +2,7 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/widget_finance_description"
     android:initialLayout="@layout/finance_summary_widget"
+    android:previewLayout="@layout/finance_summary_widget"
     android:minWidth="250dp"
     android:minHeight="110dp"
     android:resizeMode="horizontal|vertical"

@@ -54,7 +54,7 @@
         android:layout_marginTop="6dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:text="¥ --"
+        android:text="¥ 12,345.67"
         android:textColor="@color/widget_ink"
         android:textSize="22sp"
         android:textStyle="bold" />
@@ -73,7 +73,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="+¥0.00"
+            android:text="+¥8,500.00"
             android:textColor="@color/widget_income"
             android:textSize="11.5sp"
             android:textStyle="bold" />
@@ -92,7 +92,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="-¥0.00"
+            android:text="-¥2,340.50"
             android:textColor="@color/widget_expense"
             android:textSize="11.5sp"
             android:textStyle="bold" />
@@ -106,7 +106,7 @@
             android:ellipsize="end"
             android:gravity="end"
             android:maxLines="1"
-            android:text="未设月预算"
+            android:text="预算剩 ¥1,659.50"
             android:textColor="@color/widget_muted"
             android:textSize="11sp" />
     </LinearLayout>
@@ -133,7 +133,7 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="打开应用同步数据"
+            android:text="已记 18 天 · 刚刚更新"
             android:textColor="@color/widget_muted"
             android:textSize="10.5sp" />
 
