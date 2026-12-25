@@ -386,11 +386,51 @@ class ServerGuiApp(tk.Tk):
         tk.Label(upd, text="应用版本发布", font=(FONT_UI, 11, "bold"), bg=CARD, fg=FG).pack(anchor="w")
         tk.Label(
             upd,
-            text="直接写入 /api/v1/app/update（仅约 200 字节 JSON，无需访问 GitHub）。APK 安装包请放 Cloudreve 等外链直链，避免消耗 20GB 月流量。",
+            text="直接写入 /api/v1/app/update（仅约 200 字节 JSON，无需访问 GitHub）。切换「测试版」可仅向标记为测试用户的登录账号推送更新。",
             font=(FONT_UI, 8),
             bg=CARD,
             fg=MUTED_FG,
-        ).pack(anchor="w", pady=(2, 12))
+        ).pack(anchor="w", pady=(2, 8))
+
+        chan_bar = tk.Frame(upd, bg=CARD)
+        chan_bar.pack(fill=tk.X, pady=(0, 8))
+        self.var_upd_channel = tk.StringVar(value="stable")
+        tk.Radiobutton(
+            chan_bar,
+            text="正式版（全量用户）",
+            variable=self.var_upd_channel,
+            value="stable",
+            command=self._load_app_update_fields,
+            bg=CARD,
+            fg=FG,
+            activebackground=CARD,
+            selectcolor=CARD,
+            font=(FONT_UI, 9),
+        ).pack(side=tk.LEFT, padx=(0, 14))
+        tk.Radiobutton(
+            chan_bar,
+            text="测试版（仅测试用户）",
+            variable=self.var_upd_channel,
+            value="beta",
+            command=self._load_app_update_fields,
+            bg=CARD,
+            fg=FG,
+            activebackground=CARD,
+            selectcolor=CARD,
+            font=(FONT_UI, 9),
+        ).pack(side=tk.LEFT)
+        self.beta_status_badge = tk.Label(
+            chan_bar,
+            text="● 测试版未开启",
+            font=(FONT_UI, 8, "bold"),
+            bg=MUTED_BG,
+            fg=MUTED_FG,
+            padx=9,
+            pady=2,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+        )
+        self.beta_status_badge.pack(side=tk.RIGHT)
 
         grid = tk.Frame(upd, bg=CARD)
         grid.pack(fill=tk.X)
@@ -437,6 +477,7 @@ class ServerGuiApp(tk.Tk):
             font=(FONT_UI, 9),
         ).pack(side=tk.LEFT)
         ShadcnButton(upd_foot, "保存并发布版本", self.save_app_update, variant="primary", padx=16, pady=6).pack(side=tk.RIGHT)
+        ShadcnButton(upd_foot, "停用测试版", self.disable_beta_update, variant="outline", padx=12, pady=6).pack(side=tk.RIGHT, padx=(0, 8))
 
         # Bottom split: Ops + Health JSON
         bottom = tk.Frame(parent, bg=BG)
@@ -860,19 +901,21 @@ class ServerGuiApp(tk.Tk):
         right.pack(side=tk.RIGHT)
         ShadcnButton(right, "刷新", self._refresh_users, variant="outline", padx=11, pady=5).pack(side=tk.LEFT, padx=(0, 6))
         ShadcnButton(right, "调整 AI 次数", self.edit_selected_user_ai_limit, variant="outline", padx=11, pady=5).pack(side=tk.LEFT, padx=(0, 6))
+        ShadcnButton(right, "切换测试用户", self.toggle_selected_user_beta, variant="outline", padx=11, pady=5).pack(side=tk.LEFT, padx=(0, 6))
         ShadcnButton(right, "冻结 / 解冻", self.toggle_selected_user, variant="secondary", padx=11, pady=5).pack(side=tk.LEFT, padx=(0, 6))
         ShadcnButton(right, "删除账号", self.delete_selected_user, variant="destructive", padx=11, pady=5).pack(side=tk.LEFT)
 
         table_wrap = tk.Frame(card, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
         table_wrap.pack(fill=tk.BOTH, expand=True)
 
-        cols = ("id", "email", "nickname", "status", "ai_quota", "snaps", "device", "sync_at", "bytes")
+        cols = ("id", "email", "nickname", "status", "beta", "ai_quota", "snaps", "device", "sync_at", "bytes")
         self.tree = ttk.Treeview(table_wrap, columns=cols, show="headings", style="Shadcn.Treeview")
         for key, text, width, anchor in [
             ("id", "ID", 46, "center"),
             ("email", "邮箱", 190, "w"),
             ("nickname", "昵称", 95, "w"),
             ("status", "状态", 66, "center"),
+            ("beta", "测试用户", 68, "center"),
             ("ai_quota", "本月 AI", 88, "center"),
             ("snaps", "快照 / 最新版", 104, "center"),
             ("device", "最近设备", 96, "w"),
@@ -1060,9 +1103,26 @@ class ServerGuiApp(tk.Tk):
 
     def _load_app_update_fields(self) -> None:
         try:
-            d = sync_app._get_app_update_dict()
+            channel = self.var_upd_channel.get() if hasattr(self, "var_upd_channel") else "stable"
+            beta = sync_app._get_beta_update_dict()
+            if hasattr(self, "beta_status_badge"):
+                if beta.get("enabled") and beta.get("version"):
+                    self.beta_status_badge.configure(
+                        text=f"● 测试版已开启 v{beta['version']}",
+                        bg=OK_BG,
+                        fg=OK_FG,
+                        highlightbackground=OK_BORDER,
+                    )
+                else:
+                    self.beta_status_badge.configure(
+                        text="● 测试版未开启",
+                        bg=MUTED_BG,
+                        fg=MUTED_FG,
+                        highlightbackground=BORDER,
+                    )
+            d = beta if channel == "beta" else sync_app._get_app_update_dict()
             self.ent_upd_ver.delete(0, tk.END)
-            self.ent_upd_ver.insert(0, d.get("version", sync_app.APP_VERSION))
+            self.ent_upd_ver.insert(0, d.get("version", sync_app.APP_VERSION if channel == "stable" else ""))
             self.ent_upd_url.delete(0, tk.END)
             self.ent_upd_url.insert(0, d.get("download_url", ""))
             self.txt_upd_notes.delete("1.0", tk.END)
@@ -1071,10 +1131,25 @@ class ServerGuiApp(tk.Tk):
         except Exception:
             pass
 
+    def disable_beta_update(self) -> None:
+        with sync_app.get_db() as db:
+            db.execute(
+                """
+                INSERT INTO app_beta_update_config (id, enabled, updated_at)
+                VALUES (1, 0, ?)
+                ON CONFLICT(id) DO UPDATE SET enabled = 0, updated_at = excluded.updated_at
+                """,
+                (int(time.time()),),
+            )
+        sync_app.logger.info("GUI disabled beta update push")
+        self._load_app_update_fields()
+        messagebox.showinfo("已停用", "测试版定向推送已停用，所有用户将仅接收正式版。")
+
     def save_app_update(self) -> None:
+        channel = self.var_upd_channel.get() if hasattr(self, "var_upd_channel") else "stable"
         version = self.ent_upd_ver.get().strip().lstrip("vV")
         if not re.match(r"^\d+\.\d+\.\d+$", version):
-            messagebox.showwarning("版本号无效", "请输入 x.y.z 格式的版本号（例如 1.1.1）。")
+            messagebox.showwarning("版本号无效", "请输入 x.y.z 格式的版本号（例如 1.1.3）。")
             return
         download_url = self.ent_upd_url.get().strip()
         if download_url:
@@ -1088,21 +1163,42 @@ class ServerGuiApp(tk.Tk):
         force = 1 if self.var_upd_force.get() else 0
         now = int(time.time())
         with sync_app.get_db() as db:
-            db.execute(
-                """
-                INSERT INTO app_update_config (id, version, download_url, notes, force_update, updated_at)
-                VALUES (1, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    version = excluded.version,
-                    download_url = excluded.download_url,
-                    notes = excluded.notes,
-                    force_update = excluded.force_update,
-                    updated_at = excluded.updated_at
-                """,
-                (version, download_url, notes, force, now),
-            )
-        sync_app.logger.info("GUI published app update v%s -> %s", version, download_url or "(empty)")
-        messagebox.showinfo("发布成功", f"国内直连更新源已更新为 v{version}。\n客户端检查 /api/v1/app/update 时立即生效！")
+            if channel == "beta":
+                db.execute(
+                    """
+                    INSERT INTO app_beta_update_config (id, enabled, version, download_url, notes, force_update, updated_at)
+                    VALUES (1, 1, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        enabled = 1,
+                        version = excluded.version,
+                        download_url = excluded.download_url,
+                        notes = excluded.notes,
+                        force_update = excluded.force_update,
+                        updated_at = excluded.updated_at
+                    """,
+                    (version, download_url, notes, force, now),
+                )
+            else:
+                db.execute(
+                    """
+                    INSERT INTO app_update_config (id, version, download_url, notes, force_update, updated_at)
+                    VALUES (1, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        version = excluded.version,
+                        download_url = excluded.download_url,
+                        notes = excluded.notes,
+                        force_update = excluded.force_update,
+                        updated_at = excluded.updated_at
+                    """,
+                    (version, download_url, notes, force, now),
+                )
+        self._load_app_update_fields()
+        if channel == "beta":
+            sync_app.logger.info("GUI published BETA app update v%s -> %s", version, download_url or "(empty)")
+            messagebox.showinfo("测试版发布成功", f"测试版 v{version} 已启用。\n仅在「用户管理」中标记为测试用户的登录账号会收到此更新！")
+        else:
+            sync_app.logger.info("GUI published app update v%s -> %s", version, download_url or "(empty)")
+            messagebox.showinfo("发布成功", f"国内直连更新源已更新为 v{version}。\n客户端检查 /api/v1/app/update 时立即生效！")
 
     # --- Operations ---
 
@@ -1235,7 +1331,7 @@ class ServerGuiApp(tk.Tk):
                 rows = db.execute(
                     """
                     SELECT
-                        u.id, u.email, u.nickname, u.is_disabled, u.last_sync_at, u.ai_monthly_limit,
+                        u.id, u.email, u.nickname, u.is_disabled, u.is_beta_tester, u.last_sync_at, u.ai_monthly_limit,
                         COALESCE(au.used_count, 0) AS ai_used,
                         COUNT(s.id) AS snapshot_count,
                         COALESCE(MAX(s.revision), 0) AS latest_revision,
@@ -1256,6 +1352,7 @@ class ServerGuiApp(tk.Tk):
             for r in rows:
                 nick = (r["nickname"] or "").strip() or r["email"].split("@")[0]
                 st = "已冻结" if r["is_disabled"] else "正常"
+                beta_txt = "测试" if int(r["is_beta_tester"] or 0) != 0 else "-"
                 override_lim = r["ai_monthly_limit"]
                 eff_lim = int(override_lim) if override_lim is not None else default_lim
                 ai_quota_txt = f"{int(r['ai_used'])} / {eff_lim}{'*' if override_lim is not None else ''}"
@@ -1269,6 +1366,7 @@ class ServerGuiApp(tk.Tk):
                         r["email"],
                         nick,
                         st,
+                        beta_txt,
                         ai_quota_txt,
                         snaps,
                         r["latest_device"] or "-",
@@ -1278,6 +1376,21 @@ class ServerGuiApp(tk.Tk):
                 )
         except Exception:
             pass
+
+    def toggle_selected_user_beta(self) -> None:
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showinfo("提示", "请先在列表中选中一个用户。")
+            return
+        vals = self.tree.item(sel[0], "values")
+        uid, email, cur_beta = int(vals[0]), vals[1], vals[4]
+        next_beta = 0 if cur_beta == "测试" else 1
+        with sync_app.get_db() as db:
+            db.execute("UPDATE users SET is_beta_tester = ? WHERE id = ?", (next_beta, uid))
+        sync_app.logger.info("GUI toggled beta tester user=%s beta=%s", email, next_beta)
+        self._refresh_users()
+        label = "已设为测试用户（将接收测试版推送）" if next_beta else "已取消测试用户（仅接收正式版）"
+        messagebox.showinfo("更新成功", f"{email}\n{label}")
 
     def edit_selected_user_ai_limit(self) -> None:
         sel = self.tree.selection()

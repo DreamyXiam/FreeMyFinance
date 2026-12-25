@@ -235,6 +235,7 @@ class CloudSyncController extends ChangeNotifier {
 
   final Set<int> _recordedDays = <int>{};
   String? _jwtToken;
+  String? get authToken => (_jwtToken != null && _jwtToken!.isNotEmpty) ? _jwtToken : null;
   String? _webdavPass;
   String? _webdavEncKey;
   Ledger? _attachedLedger;

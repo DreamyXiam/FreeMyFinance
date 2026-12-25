@@ -271,6 +271,16 @@ def _init_db() -> None:
                 updated_at INTEGER NOT NULL DEFAULT 0
             );
 
+            CREATE TABLE IF NOT EXISTS app_beta_update_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                enabled INTEGER NOT NULL DEFAULT 0,
+                version TEXT NOT NULL DEFAULT '',
+                download_url TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                force_update INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+
             CREATE TABLE IF NOT EXISTS exchange_rates_config (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 hkd_micros INTEGER NOT NULL DEFAULT 0,
@@ -331,6 +341,8 @@ def _init_db() -> None:
             db.execute("ALTER TABLE users ADD COLUMN last_sync_at INTEGER")
         if "ai_monthly_limit" not in existing_cols:
             db.execute("ALTER TABLE users ADD COLUMN ai_monthly_limit INTEGER")
+        if "is_beta_tester" not in existing_cols:
+            db.execute("ALTER TABLE users ADD COLUMN is_beta_tester INTEGER NOT NULL DEFAULT 0")
 
         snap_cols = {
             row["name"] for row in db.execute("PRAGMA table_info(ledger_snapshots)").fetchall()
@@ -971,6 +983,17 @@ def public_status_json() -> dict[str, Any]:
     }
 
 
+def _parse_semver_tuple(raw: str) -> tuple[int, int, int] | None:
+    cleaned = (raw or "").strip().lstrip("vV")
+    parts = cleaned.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        return (int(parts[0]), int(parts[1]), int(parts[2]))
+    except ValueError:
+        return None
+
+
 def _get_app_update_dict() -> dict[str, Any]:
     with get_db() as db:
         row = db.execute("SELECT * FROM app_update_config WHERE id = 1").fetchone()
@@ -980,6 +1003,7 @@ def _get_app_update_dict() -> dict[str, Any]:
             "download_url": "",
             "notes": "",
             "force_update": False,
+            "channel": "stable",
             "updated_at": 0,
         }
     return {
@@ -987,8 +1011,52 @@ def _get_app_update_dict() -> dict[str, Any]:
         "download_url": str(row["download_url"] or "").strip(),
         "notes": str(row["notes"] or ""),
         "force_update": bool(row["force_update"]),
+        "channel": "stable",
         "updated_at": int(row["updated_at"] or 0),
     }
+
+
+def _get_beta_update_dict() -> dict[str, Any]:
+    with get_db() as db:
+        row = db.execute("SELECT * FROM app_beta_update_config WHERE id = 1").fetchone()
+    if not row:
+        return {
+            "enabled": False,
+            "version": "",
+            "download_url": "",
+            "notes": "",
+            "force_update": False,
+            "channel": "beta",
+            "updated_at": 0,
+        }
+    return {
+        "enabled": bool(row["enabled"]),
+        "version": str(row["version"] or "").strip(),
+        "download_url": str(row["download_url"] or "").strip(),
+        "notes": str(row["notes"] or ""),
+        "force_update": bool(row["force_update"]),
+        "channel": "beta",
+        "updated_at": int(row["updated_at"] or 0),
+    }
+
+
+def _try_get_optional_user(authorization: str | None) -> sqlite3.Row | None:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return None
+    token = authorization[7:].strip()
+    if not token:
+        return None
+    try:
+        claims = _decode_token(token)
+        with get_db() as db:
+            row = db.execute("SELECT * FROM users WHERE id = ?", (int(claims["sub"]),)).fetchone()
+        if not row or int(row["is_disabled"] or 0) != 0:
+            return None
+        if int(row["token_version"]) != int(claims.get("tv", -1)):
+            return None
+        return row
+    except Exception:
+        return None
 
 
 @app.get("/api/v1/health")
@@ -1004,9 +1072,25 @@ def health() -> dict[str, Any]:
 
 
 @app.get("/api/v1/app/update")
-def get_public_app_update() -> dict[str, Any]:
-    """Compact JSON (~200 bytes) direct-check endpoint for China users (avoids GitHub API)."""
-    return _get_app_update_dict()
+def get_public_app_update(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    """Compact JSON direct-check endpoint; serves beta update to logged-in beta testers when enabled."""
+    stable = _get_app_update_dict()
+    user = _try_get_optional_user(authorization)
+    if user is not None and int(user["is_beta_tester"] or 0) != 0:
+        beta = _get_beta_update_dict()
+        if beta["enabled"] and beta["version"]:
+            beta_ver = _parse_semver_tuple(beta["version"])
+            stable_ver = _parse_semver_tuple(stable["version"])
+            if beta_ver is not None and (stable_ver is None or beta_ver >= stable_ver):
+                return {
+                    "version": beta["version"],
+                    "download_url": beta["download_url"],
+                    "notes": beta["notes"],
+                    "force_update": beta["force_update"],
+                    "channel": "beta",
+                    "updated_at": beta["updated_at"],
+                }
+    return stable
 
 
 # --- Server-pushed Daily Exchange Rates (Base: CNY) ---

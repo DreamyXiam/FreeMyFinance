@@ -983,6 +983,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         appVersion,
         source: source,
         serverUrl: _cloudSync.serverUrl,
+        authToken: _cloudSync.authToken,
       );
       if (!mounted || update == null) return;
       await showDialog<void>(
@@ -1313,7 +1314,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       );
     } else if (value == 'updates') {
       Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => const UpdateSettingsPage()),
+        MaterialPageRoute<void>(
+          builder: (_) => UpdateSettingsPage(authToken: _cloudSync.authToken),
+        ),
       );
     } else if (value == 'demo-mode') {
       _toggleDemoMode();

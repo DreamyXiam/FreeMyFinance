@@ -132,7 +132,11 @@ class _UpdatePromptState extends State<UpdatePrompt> {
   Widget build(BuildContext context) {
     final isAndroid = defaultTargetPlatform == TargetPlatform.android;
     return AlertDialog(
-      title: Text('发现新版本 ${widget.update.version}'),
+      title: Text(
+        widget.update.isBeta
+            ? '发现测试版 ${widget.update.version}'
+            : '发现新版本 ${widget.update.version}',
+      ),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,

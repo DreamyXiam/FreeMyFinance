@@ -18,11 +18,13 @@ UpdateSource preferredUpdateSource(String? stored) => switch (stored) {
 class AvailableUpdate {
   final String version, url, notes;
   final bool forceUpdate;
+  final bool isBeta;
   const AvailableUpdate(
     this.version,
     this.url,
     this.notes, {
     this.forceUpdate = false,
+    this.isBeta = false,
   });
 }
 
@@ -45,23 +47,34 @@ class UpdateChecker {
     String installedVersion, {
     UpdateSource source = UpdateSource.github,
     String serverUrl = defaultCloudSyncServerUrl,
+    String? authToken,
   }) async {
     if (source == UpdateSource.server) {
-      return _checkFromServer(installedVersion, serverUrl);
+      return _checkFromServer(
+        installedVersion,
+        serverUrl,
+        authToken: authToken,
+      );
     }
     return _checkFromGithub(installedVersion, source: source);
   }
 
   Future<AvailableUpdate?> _checkFromServer(
     String installedVersion,
-    String rawServerUrl,
-  ) async {
+    String rawServerUrl, {
+    String? authToken,
+  }) async {
     var base = rawServerUrl.trim();
     while (base.endsWith('/')) {
       base = base.substring(0, base.length - 1);
     }
+    final headers = <String, String>{};
+    final token = authToken?.trim();
+    if (token != null && token.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $token';
+    }
     final response = await client
-        .get(Uri.parse('$base/api/v1/app/update'))
+        .get(Uri.parse('$base/api/v1/app/update'), headers: headers)
         .timeout(const Duration(seconds: 6));
     if (response.statusCode != 200) throw const FormatException('更新源不可用');
     final data = jsonDecode(utf8.decode(response.bodyBytes));
@@ -86,6 +99,7 @@ class UpdateChecker {
       candidate.toString(),
       (data['notes'] as String?) ?? '',
       forceUpdate: data['force_update'] == true,
+      isBeta: data['channel'] == 'beta',
     );
   }
 

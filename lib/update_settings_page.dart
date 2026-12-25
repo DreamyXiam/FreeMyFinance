@@ -6,7 +6,8 @@ import 'update_checker.dart';
 import 'update_download.dart';
 
 class UpdateSettingsPage extends StatefulWidget {
-  const UpdateSettingsPage({super.key});
+  final String? authToken;
+  const UpdateSettingsPage({super.key, this.authToken});
 
   @override
   State<UpdateSettingsPage> createState() => _UpdateSettingsPageState();
@@ -61,10 +62,13 @@ class _UpdateSettingsPageState extends State<UpdateSettingsPage> {
         appVersion,
         source: source,
         serverUrl: serverUrl,
+        authToken: widget.authToken,
       );
       if (mounted) {
         setState(
-          () => status = update == null ? '当前已是最新版' : '发现新版本 ${update.version}',
+          () => status = update == null
+              ? '当前已是最新版'
+              : '发现${update.isBeta ? '测试版' : '新版本'} ${update.version}',
         );
         if (update != null) {
           await showDialog<void>(
