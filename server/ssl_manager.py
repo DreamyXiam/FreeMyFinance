@@ -226,6 +226,12 @@ def issue_or_renew_ip_cert(ip: str | None = None) -> tuple[bool, str]:
             target_ip,
             "--validation",
             "selfhosting",
+            "--validationmode",
+            "http-01",
+            "--profile",
+            "shortlived",
+            "--baseuri",
+            "https://acme-v02.api.letsencrypt.org/",
             "--store",
             "pemfiles",
             "--pemfilespath",
@@ -234,24 +240,33 @@ def issue_or_renew_ip_cert(ip: str | None = None) -> tuple[bool, str]:
             "fmf_ip",
             "--accepttos",
             "--notaskscheduler",
+            "--closeonfinish",
         ]
+        email = str(cfg.get("email", "")).strip()
+        if email:
+            cmd.extend(["--emailaddress", email])
         try:
             proc = subprocess.run(
                 cmd,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=180,
                 creationflags=creationflags,
                 check=False,
             )
             if proc.returncode != 0:
-                tail = (proc.stderr or proc.stdout or "").strip()[-400:]
-                msg = f"simple-acme 申请/续期失败：{tail or proc.returncode}"
+                combined = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
+                tail = combined[-600:]
+                msg = f"simple-acme 申请/续期失败（exit {proc.returncode}）：\n{tail or '无控制台输出，请检查 C:\\simple-acme\\wacs.exe 权限或日志'}"
                 cfg["public_ip"] = target_ip
                 cfg["last_message"] = msg
                 save_config(cfg)
                 return False, msg
             src_cert = SSL_DIR / "fmf_ip-chain.pem"
+            if not src_cert.exists():
+                src_cert = SSL_DIR / "fmf_ip-crt.pem"
             src_key = SSL_DIR / "fmf_ip-key.pem"
             if not src_cert.exists() or not src_key.exists():
                 msg = "simple-acme 执行完成但未找到 fmf_ip-chain.pem / fmf_ip-key.pem"
