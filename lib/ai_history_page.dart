@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'ledger.dart';
+import 'simple_markdown.dart';
 
 class AiHistoryPage extends StatefulWidget {
   final Ledger ledger;
@@ -107,7 +108,9 @@ class _AiHistoryDetail extends StatelessWidget {
         Card(
           child: Padding(
             padding: const EdgeInsets.all(18),
-            child: SelectableText(record.response),
+            child: SelectionArea(
+              child: SimpleMarkdownView(data: record.response),
+            ),
           ),
         ),
         const SizedBox(height: 20),

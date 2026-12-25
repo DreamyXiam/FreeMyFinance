@@ -9,6 +9,7 @@ import 'ai_analysis.dart';
 import 'ai_prompts.dart';
 import 'ai_usage.dart';
 import 'be_ui.dart';
+import 'cloud_sync.dart';
 import 'ledger.dart';
 import 'screenshot_capture.dart';
 
@@ -25,11 +26,13 @@ class AiSettingsPage extends StatefulWidget {
   final Ledger ledger;
   final AiKeyStore? keyStore;
   final http.Client? httpClient;
+  final CloudSyncController? cloudSync;
   const AiSettingsPage({
     super.key,
     required this.ledger,
     this.keyStore,
     this.httpClient,
+    this.cloudSync,
   });
   @override
   State<AiSettingsPage> createState() => _AiSettingsPageState();
@@ -44,6 +47,9 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   ScreenshotEngine screenshotEngine = ScreenshotEngine.localOcr;
   Set<String> ignoredCategories = {};
   bool monthlyAutoAnalysisEnabled = false;
+  SharedAiQuota? sharedQuota;
+  bool loadingQuota = false;
+  String? quotaError;
 
   @override
   void initState() {
@@ -81,6 +87,46 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(const SnackBar(content: Text('无法读取已保存的 API Key')));
+      }
+    } finally {
+      if (mounted) {
+        _refreshSharedQuota();
+      }
+    }
+  }
+
+  Future<void> _refreshSharedQuota() async {
+    final sync = widget.cloudSync;
+    if (sync == null || !sync.isAccountLoggedIn) {
+      if (mounted) {
+        setState(() {
+          sharedQuota = null;
+          loadingQuota = false;
+          quotaError = null;
+        });
+      }
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        loadingQuota = true;
+        quotaError = null;
+      });
+    }
+    try {
+      final quota = await sync.fetchSharedAiQuota();
+      if (mounted) {
+        setState(() {
+          sharedQuota = quota;
+          loadingQuota = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          loadingQuota = false;
+          quotaError = friendlyCloudError(e);
+        });
       }
     }
   }
@@ -268,6 +314,8 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            _buildSharedQuotaCard(c),
+            const SizedBox(height: 14),
             _bentoCard(
               c,
               child: Column(
@@ -765,6 +813,150 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildSharedQuotaCard(BeColors c) {
+    final sync = widget.cloudSync;
+    final loggedIn = sync != null && sync.isAccountLoggedIn;
+    final q = sharedQuota;
+    final progress = (q != null && q.limit > 0)
+        ? (q.used / q.limit).clamp(0.0, 1.0)
+        : 0.0;
+    return _bentoCard(
+      c,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: c.accentSoft,
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Icon(
+                  Icons.cloud_done_outlined,
+                  color: c.accent,
+                  size: 19,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      '本月共享免费 AI 额度',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    if (q != null && q.month.isNotEmpty)
+                      Text(
+                        '${q.month} · ${q.model.isNotEmpty ? q.model : '共享通道'}',
+                        style: TextStyle(fontSize: 11, color: c.muted),
+                      ),
+                  ],
+                ),
+              ),
+              if (loggedIn)
+                IconButton(
+                  tooltip: '刷新本月额度',
+                  onPressed: loadingQuota ? null : _refreshSharedQuota,
+                  icon: loadingQuota
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Icon(Icons.refresh_rounded, color: c.accent, size: 20),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (!loggedIn)
+            Text(
+              '登录云同步账号后，可从服务器查看并使用每月免费共享 AI 次数（无需自行填写 API Key）。',
+              style: TextStyle(color: c.muted, fontSize: 12.5, height: 1.4),
+            )
+          else if (loadingQuota && q == null)
+            Text(
+              '正在从服务器获取本月免费额度...',
+              style: TextStyle(color: c.muted, fontSize: 12.5),
+            )
+          else if (quotaError != null && q == null)
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    quotaError!,
+                    style: TextStyle(color: c.danger, fontSize: 12.5),
+                  ),
+                ),
+                TextButton(
+                  onPressed: _refreshSharedQuota,
+                  child: const Text('重试'),
+                ),
+              ],
+            )
+          else if (q == null || !q.enabled || !q.configured)
+            Text(
+              '服务端当前未开启共享 AI 额度，可填入自己的 DeepSeek API Key 使用。',
+              style: TextStyle(color: c.muted, fontSize: 12.5, height: 1.4),
+            )
+          else ...[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  '${q.remaining}',
+                  style: TextStyle(
+                    fontSize: 28,
+                    fontWeight: FontWeight.w900,
+                    color: q.remaining > 0 ? c.accent : c.danger,
+                    height: 1.0,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 3),
+                  child: Text(
+                    '/ ${q.limit} 次剩余（本月已用 ${q.used} 次）',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: c.muted,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: LinearProgressIndicator(
+                value: progress,
+                minHeight: 7,
+                backgroundColor: c.surface,
+                valueColor: AlwaysStoppedAnimation<Color>(
+                  q.remaining > 0 ? c.accent : c.danger,
+                ),
+              ),
+            ),
+            if (q.totalTokens > 0) ...[
+              const SizedBox(height: 8),
+              Text(
+                '本月共享通道累计消耗：${_formatTokens(q.totalTokens)} tokens（优先使用您填写的个人 API Key）',
+                style: TextStyle(color: c.muted, fontSize: 11.5),
+              ),
+            ],
+          ],
+        ],
       ),
     );
   }

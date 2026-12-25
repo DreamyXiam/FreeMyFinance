@@ -1277,7 +1277,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _toggleDemoMode();
     } else if (value == 'ai-settings') {
       Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => AiSettingsPage(ledger: ledger)),
+        MaterialPageRoute<void>(
+          builder: (_) => AiSettingsPage(ledger: ledger, cloudSync: _cloudSync),
+        ),
       );
     } else if (value == 'storage-security') {
       Navigator.of(context).push(

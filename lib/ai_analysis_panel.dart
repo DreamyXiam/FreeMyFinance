@@ -10,6 +10,7 @@ import 'be_ui.dart';
 import 'cloud_sync.dart';
 import 'ledger.dart';
 import 'reports.dart';
+import 'simple_markdown.dart';
 
 class AiAnalysisPanel extends StatefulWidget {
   final Ledger ledger;
@@ -100,7 +101,10 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
                 onPressed: () => Navigator.push(
                   context,
                   MaterialPageRoute<void>(
-                    builder: (_) => AiSettingsPage(ledger: widget.ledger),
+                    builder: (_) => AiSettingsPage(
+                      ledger: widget.ledger,
+                      cloudSync: widget.cloudSync,
+                    ),
                   ),
                 ),
               ),
@@ -120,7 +124,10 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
               onPressed: () => Navigator.push(
                 context,
                 MaterialPageRoute<void>(
-                  builder: (_) => AiSettingsPage(ledger: widget.ledger),
+                  builder: (_) => AiSettingsPage(
+                    ledger: widget.ledger,
+                    cloudSync: widget.cloudSync,
+                  ),
                 ),
               ).then((_) {
                 if (mounted) _reloadIgnoredCategories();
@@ -288,7 +295,10 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
                 onPressed: () => Navigator.push(
                   context,
                   MaterialPageRoute<void>(
-                    builder: (_) => AiSettingsPage(ledger: widget.ledger),
+                    builder: (_) => AiSettingsPage(
+                      ledger: widget.ledger,
+                      cloudSync: widget.cloudSync,
+                    ),
                   ),
                 ).then((_) {
                   if (mounted) _reloadIgnoredCategories();
@@ -308,9 +318,11 @@ class _AiAnalysisPanelState extends State<AiAnalysisPanel> {
             ),
           if (result != null) ...[
             const Divider(height: 22),
-            SelectableText(
-              result!,
-              style: TextStyle(color: c.ink, fontSize: 13.5, height: 1.55),
+            SelectionArea(
+              child: SimpleMarkdownView(
+                data: result!,
+                baseStyle: TextStyle(color: c.ink, fontSize: 13.5, height: 1.55),
+              ),
             ),
           ],
         ],
