@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -9,11 +12,15 @@ void main() {
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.resetPhysicalSize);
     addTearDown(t.view.resetDevicePixelRatio);
+    final raw =
+        jsonDecode(File('server/card_catalog.json').readAsStringSync())
+            as Map<String, dynamic>;
     SharedPreferences.setMockInitialValues({
       'last_seen_app_version_v1': '99.0.0',
       'has_seen_initial_auth_v1': true,
       'onboarding_never_show_v1': true,
-        'christmas_2026_auto_shown_v1': true,
+      'christmas_2026_auto_shown_v1': true,
+      'remote_card_catalog_v1': jsonEncode(raw['cards']),
     });
     await t.pumpWidget(const FinanceApp());
     await t.pumpAndSettle();

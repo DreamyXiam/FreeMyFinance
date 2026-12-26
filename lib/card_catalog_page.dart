@@ -10,7 +10,7 @@ class CardCatalogPage extends StatefulWidget {
 }
 
 class _CardCatalogPageState extends State<CardCatalogPage> {
-  late final Future<CardCatalog> _catalog = CardCatalog.loadWithRemote();
+  late Future<CardCatalog> _catalog = CardCatalog.loadWithRemote();
   final filters = <CardField, String>{};
   String query = '';
   Future<void> _choose(CardCatalog catalog, CardField field) async {
@@ -114,6 +114,30 @@ class _CardCatalogPageState extends State<CardCatalogPage> {
         if (s.hasError) return const Center(child: Text('卡面目录读取失败'));
         if (!s.hasData) return const Center(child: CircularProgressIndicator());
         final catalog = s.data!;
+        if (catalog.cards.isEmpty) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    '暂无缓存卡面，请联网连接服务端后重试',
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: () => setState(
+                      () => _catalog = CardCatalog.loadWithRemote(),
+                    ),
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('重新加载'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
         final cards = catalog.filter(filters, query: query);
         return CustomScrollView(
           slivers: [

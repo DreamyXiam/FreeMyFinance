@@ -1486,6 +1486,28 @@ def add_custom_card_artwork(
     }
 
 
+_BASE_CARDS_PATH = Path(__file__).resolve().parent / "card_catalog.json"
+_base_cards_cache: tuple[float, list[dict[str, Any]]] | None = None
+
+
+def _load_base_card_catalog() -> list[dict[str, Any]]:
+    global _base_cards_cache
+    if not _BASE_CARDS_PATH.exists():
+        return []
+    try:
+        mtime = _BASE_CARDS_PATH.stat().st_mtime
+        if _base_cards_cache is not None and _base_cards_cache[0] == mtime:
+            return _base_cards_cache[1]
+        data = json.loads(_BASE_CARDS_PATH.read_text(encoding="utf-8"))
+        cards = data.get("cards", []) if isinstance(data, dict) else []
+        cleaned = [c for c in cards if isinstance(c, dict) and c.get("imageUrl")]
+        _base_cards_cache = (mtime, cleaned)
+        return cleaned
+    except Exception:
+        logger.warning("Failed to load server card_catalog.json", exc_info=True)
+        return []
+
+
 def delete_custom_card_artwork(card_id: str) -> None:
     with get_db() as db:
         db.execute("DELETE FROM custom_card_artworks WHERE id = ?", (card_id.strip(),))
@@ -1493,10 +1515,24 @@ def delete_custom_card_artwork(card_id: str) -> None:
 
 @app.get("/api/v1/cards")
 def get_public_custom_cards(response: Response) -> dict[str, Any]:
-    """Return server-pushed custom card artworks for clients to merge into CardCatalog."""
+    """Return full card catalog (custom SQLite cards + server/card_catalog.json baseline)."""
     response.headers["Cache-Control"] = "public, max-age=300"
-    cards = list_custom_card_artworks()
-    return {"ok": True, "cards": cards}
+    custom = list_custom_card_artworks()
+    base = _load_base_card_catalog()
+    seen_ids: set[str] = set()
+    seen_urls: set[str] = set()
+    merged: list[dict[str, Any]] = []
+    for c in [*custom, *base]:
+        cid = str(c.get("id") or "")
+        url = str(c.get("imageUrl") or "")
+        if not cid or not url:
+            continue
+        if cid in seen_ids or url in seen_urls:
+            continue
+        seen_ids.add(cid)
+        seen_urls.add(url)
+        merged.append(c)
+    return {"ok": True, "cards": merged}
 
 
 # --- Shared AI Quota & Proxy Endpoints (Logged-in Users Only) ---

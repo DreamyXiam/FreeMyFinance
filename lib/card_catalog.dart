@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -82,18 +81,35 @@ class CardCatalog {
   );
   static const _remoteCacheKey = 'remote_card_catalog_v1';
 
+  /// Loads the locally cached card catalog synced from the server.
   static Future<CardCatalog> load() async {
-    final data = jsonDecode(
-      await rootBundle.loadString('assets/card_catalog.json'),
-    ) as Map<String, dynamic>;
-    return CardCatalog.fromObjects(data['cards'] as List);
+    final prefs = await SharedPreferences.getInstance();
+    final cached = prefs.getString(_remoteCacheKey);
+    if (cached == null || cached.isEmpty) {
+      return CardCatalog._(const []);
+    }
+    try {
+      final decoded = jsonDecode(cached);
+      if (decoded is List) {
+        return CardCatalog._(
+          decoded
+              .whereType<Map>()
+              .map((m) => CardArtwork.fromJson(Map<String, dynamic>.from(m)))
+              .toList(),
+        );
+      }
+      if (decoded is Map<String, dynamic> && decoded['cards'] is List) {
+        return CardCatalog.fromObjects(decoded['cards'] as List);
+      }
+    } catch (_) {}
+    return CardCatalog._(const []);
   }
 
+  /// Fetches the full card catalog from the sync server and caches it locally for offline use.
   static Future<CardCatalog> loadWithRemote({
     http.Client? client,
     String? serverUrl,
   }) async {
-    final bundled = await load();
     List<CardArtwork> remote = const [];
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -109,7 +125,7 @@ class CardCatalog {
       try {
         final resp = await httpClient
             .get(Uri.parse('$base/api/v1/cards'))
-            .timeout(const Duration(seconds: 5));
+            .timeout(const Duration(seconds: 8));
         if (resp.statusCode == 200) {
           final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
           if (decoded is Map<String, dynamic> && decoded['cards'] is List) {
@@ -119,7 +135,9 @@ class CardCatalog {
                 final m = Map<String, dynamic>.from(item);
                 final img = (m['imageUrl'] as String? ?? '').trim();
                 final uri = Uri.tryParse(img);
-                if (uri != null && uri.scheme == 'https' && uri.host.isNotEmpty) {
+                if (uri != null &&
+                    uri.scheme == 'https' &&
+                    uri.host.isNotEmpty) {
                   m['previewUrl'] =
                       (m['previewUrl'] as String? ?? '').trim().isNotEmpty
                       ? m['previewUrl']
@@ -135,31 +153,13 @@ class CardCatalog {
       } finally {
         if (client == null) httpClient.close();
       }
-      if (remote.isEmpty) {
-        final cached = prefs.getString(_remoteCacheKey);
-        if (cached != null && cached.isNotEmpty) {
-          final decoded = jsonDecode(cached);
-          if (decoded is List) {
-            remote = decoded
-                .whereType<Map>()
-                .map((m) => CardArtwork.fromJson(Map<String, dynamic>.from(m)))
-                .toList();
-          }
-        }
-      }
     } catch (_) {
-      // Remote catalog is best-effort; offline bundled catalog remains usable.
+      // Offline fallback below.
     }
-    if (remote.isEmpty) return bundled;
-    final seenIds = <String>{};
-    final seenUrls = <String>{};
-    final merged = <CardArtwork>[];
-    for (final c in [...remote, ...bundled.cards]) {
-      if (seenIds.add(c.id) && seenUrls.add(c.imageUrl)) {
-        merged.add(c);
-      }
+    if (remote.isNotEmpty) {
+      return CardCatalog._(remote);
     }
-    return CardCatalog._(merged);
+    return load();
   }
 
   List<CardArtwork> filter(
