@@ -3726,12 +3726,14 @@ class _TransferFormState extends State<TransferForm> {
               },
             ),
             const SizedBox(height: 12),
-            if (widget.ledger.accounts
-                    .firstWhere((a) => a.id == from)
-                    .currency !=
-                widget.ledger.accounts
-                    .firstWhere((a) => a.id == to)
-                    .currency) ...[
+            if ((widget.ledger.accounts
+                        .where((a) => a.id == from)
+                        .firstOrNull
+                        ?.currency) !=
+                (widget.ledger.accounts
+                        .where((a) => a.id == to)
+                        .firstOrNull
+                        ?.currency)) ...[
               TextFormField(
                 controller: received,
                 keyboardType: const TextInputType.numberWithOptions(
@@ -3780,18 +3782,21 @@ class _TransferFormState extends State<TransferForm> {
                       }
                       setState(() => saving = true);
                       try {
+                        final fromAccount = widget.ledger.accounts
+                            .where((a) => a.id == from)
+                            .firstOrNull;
+                        final toAccount = widget.ledger.accounts
+                            .where((a) => a.id == to)
+                            .firstOrNull;
+                        if (fromAccount == null || toAccount == null) {
+                          throw StateError('所选账户已不存在，请重新选择');
+                        }
                         await widget.ledger.addTransfer(
                           id: uid(),
                           from: from,
                           to: to,
                           cents: parseAmount(amount.text)!,
-                          toCents:
-                              widget.ledger.accounts
-                                      .firstWhere((a) => a.id == from)
-                                      .currency ==
-                                  widget.ledger.accounts
-                                      .firstWhere((a) => a.id == to)
-                                      .currency
+                          toCents: fromAccount.currency == toAccount.currency
                               ? null
                               : parseAmount(received.text),
                           date: date,

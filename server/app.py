@@ -2118,6 +2118,8 @@ def push_ledger(
     uid = int(user["id"])
 
     with get_db() as db:
+        # Acquire write lock before reading MAX(revision) so concurrent pushes serialize cleanly (409 instead of 500).
+        db.execute("BEGIN IMMEDIATE")
         cur = db.execute(
             "SELECT COALESCE(MAX(revision), 0) AS max_rev FROM ledger_snapshots WHERE user_id = ?",
             (uid,),

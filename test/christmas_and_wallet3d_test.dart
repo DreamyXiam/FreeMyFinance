@@ -131,7 +131,7 @@ void main() {
     // Flip 180 degrees to 3D card back
     await tester.tap(find.byTooltip('3D 翻转卡背'));
     await tester.pumpAndSettle();
-    expect(find.text('••• 9527'), findsOneWidget);
+    expect(find.text('尾号 9527'), findsOneWidget);
 
     // Shuffle to another card
     await tester.tap(find.byTooltip('随机抽卡'));

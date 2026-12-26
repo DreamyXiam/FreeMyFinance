@@ -30,15 +30,20 @@ enum CloudSyncMode { none, account, webdav }
 
 enum CloudSyncOutcome { upToDate, pulled, pushed, merged, skipped }
 
-String _canonicalJson(Object? value) {
+dynamic _canonicalizeJson(Object? value) {
   if (value is Map) {
     final keys = value.keys.map((k) => k.toString()).toList()..sort();
-    return jsonEncode({
-      for (final k in keys) k: value[k],
-    });
+    return <String, dynamic>{
+      for (final k in keys) k: _canonicalizeJson(value[k]),
+    };
   }
-  return jsonEncode(value);
+  if (value is List) {
+    return [for (final item in value) _canonicalizeJson(item)];
+  }
+  return value;
 }
+
+String _canonicalJson(Object? value) => jsonEncode(_canonicalizeJson(value));
 
 bool _jsonEqual(Object? a, Object? b) => _canonicalJson(a) == _canonicalJson(b);
 
@@ -903,6 +908,7 @@ class CloudSyncController extends ChangeNotifier {
     }
     final data =
         jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+    await _resetSyncCheckpointState();
     await _saveAccountSession(data);
     return const CloudMeta(hasData: false);
   }
@@ -926,6 +932,7 @@ class CloudSyncController extends ChangeNotifier {
     }
     final data =
         jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+    await _resetSyncCheckpointState();
     await _saveAccountSession(data);
     final meta = await fetchMeta();
     if (meta.hasData) {
@@ -956,6 +963,7 @@ class CloudSyncController extends ChangeNotifier {
     }
     final data =
         jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+    await _resetSyncCheckpointState();
     await _saveAccountSession(data);
     final meta = await fetchMeta();
     if (meta.hasData) {
@@ -1095,6 +1103,7 @@ class CloudSyncController extends ChangeNotifier {
       await _vault.delete(_secWebdavEncKey);
     }
     final prefs = await SharedPreferences.getInstance();
+    await _resetSyncCheckpointState(prefs);
     await prefs.setString(_prefMode, 'webdav');
     await prefs.setString(_prefWebdavUrl, webdavUrl);
     await prefs.setString(_prefWebdavUser, webdavUser);
@@ -1105,6 +1114,19 @@ class CloudSyncController extends ChangeNotifier {
     return CloudMeta(hasData: hasExisting);
   }
 
+  Future<void> _resetSyncCheckpointState([SharedPreferences? existingPrefs]) async {
+    lastSyncedAt = null;
+    lastRevision = 0;
+    _lastUploadedHash = '';
+    _lastSyncedBackup = '';
+    _lastAutoResumeSyncAt = null;
+    final prefs = existingPrefs ?? await SharedPreferences.getInstance();
+    await prefs.remove(_prefLastSyncedMs);
+    await prefs.remove(_prefLastRevision);
+    await prefs.remove(_prefLastUploadedHash);
+    await prefs.remove(_prefLastSyncedBackup);
+  }
+
   Future<void> logout() async {
     _debounce?.cancel();
     mode = CloudSyncMode.none;
@@ -1113,18 +1135,12 @@ class CloudSyncController extends ChangeNotifier {
     _webdavEncKey = null;
     needsInitialResolution = false;
     lastError = null;
-    lastRevision = 0;
-    _lastUploadedHash = '';
-    _lastSyncedBackup = '';
-    _lastAutoResumeSyncAt = null;
     await _vault.delete(_secJwtToken);
     await _vault.delete(_secWebdavPass);
     await _vault.delete(_secWebdavEncKey);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefMode, 'none');
-    await prefs.remove(_prefLastRevision);
-    await prefs.remove(_prefLastUploadedHash);
-    await prefs.remove(_prefLastSyncedBackup);
+    await _resetSyncCheckpointState(prefs);
     notifyListeners();
   }
 
@@ -1185,7 +1201,10 @@ class CloudSyncController extends ChangeNotifier {
     });
   }
 
-  Future<void> _applyRestoredSettings(String rawSettingsJson) async {
+  Future<void> _applyRestoredSettings(
+    String rawSettingsJson, {
+    bool preferLocal = false,
+  }) async {
     if (rawSettingsJson.isEmpty) return;
     try {
       final map = jsonDecode(rawSettingsJson);
@@ -1193,12 +1212,12 @@ class CloudSyncController extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
 
       final remoteAvatar = (map['avatar'] as String? ?? '').trim();
-      if (remoteAvatar.isNotEmpty) {
+      if (remoteAvatar.isNotEmpty && (!preferLocal || avatar.isEmpty)) {
         avatar = remoteAvatar;
         await prefs.setString(_prefAvatar, avatar);
       }
       final remoteNick = (map['nickname'] as String? ?? '').trim();
-      if (remoteNick.isNotEmpty) {
+      if (remoteNick.isNotEmpty && (!preferLocal || nickname.isEmpty)) {
         nickname = remoteNick;
         await prefs.setString(_prefNickname, nickname);
       }
@@ -1210,49 +1229,58 @@ class CloudSyncController extends ChangeNotifier {
         await _persistRecordedDays();
       }
 
-      if (map['theme_mode'] is String) {
+      if (map['theme_mode'] is String &&
+          (!preferLocal || !prefs.containsKey(themeModePreferenceKey))) {
         await prefs.setString(
           themeModePreferenceKey,
           map['theme_mode'] as String,
         );
       }
-      if (map['theme_skin'] is String) {
+      if (map['theme_skin'] is String &&
+          (!preferLocal || !prefs.containsKey(themeSkinPreferenceKey))) {
         await prefs.setString(
           themeSkinPreferenceKey,
           map['theme_skin'] as String,
         );
       }
-      if (map['launcher_icon_index'] is num) {
+      if (map['launcher_icon_index'] is num &&
+          (!preferLocal || !prefs.containsKey('launcher_icon_index_v1'))) {
         await prefs.setInt(
           'launcher_icon_index_v1',
           (map['launcher_icon_index'] as num).toInt().clamp(1, 4),
         );
       }
-      if (map['show_account_balances'] is bool) {
+      if (map['show_account_balances'] is bool &&
+          (!preferLocal || !prefs.containsKey('show_account_balances'))) {
         await prefs.setBool(
           'show_account_balances',
           map['show_account_balances'] as bool,
         );
       }
-      if (map['screenshot_engine'] is String) {
+      if (map['screenshot_engine'] is String &&
+          (!preferLocal ||
+              !prefs.containsKey(screenshotEnginePreferenceKey))) {
         await prefs.setString(
           screenshotEnginePreferenceKey,
           map['screenshot_engine'] as String,
         );
       }
-      if (map['update_source'] is String) {
+      if (map['update_source'] is String &&
+          (!preferLocal || !prefs.containsKey(updateSourcePreferenceKey))) {
         await prefs.setString(
           updateSourcePreferenceKey,
           map['update_source'] as String,
         );
       }
-      if (map['daily_reminder_enabled'] is bool) {
+      if (map['daily_reminder_enabled'] is bool &&
+          (!preferLocal || !prefs.containsKey('daily_reminder_enabled'))) {
         await prefs.setBool(
           'daily_reminder_enabled',
           map['daily_reminder_enabled'] as bool,
         );
       }
-      if (map['daily_reminder_minutes'] is num) {
+      if (map['daily_reminder_minutes'] is num &&
+          (!preferLocal || !prefs.containsKey('daily_reminder_minutes'))) {
         await prefs.setInt(
           'daily_reminder_minutes',
           (map['daily_reminder_minutes'] as num).toInt(),
@@ -1365,7 +1393,42 @@ class CloudSyncController extends ChangeNotifier {
     if (resp.statusCode != 200) {
       throw CloudSyncException('云端暂无备份文件（HTTP ${resp.statusCode}）');
     }
-    var rawText = utf8.decode(resp.bodyBytes);
+    return _decodeWebDavSnapshotBody(utf8.decode(resp.bodyBytes));
+  }
+
+  Future<({
+    String ledgerPayload,
+    String rulesPayload,
+    String settingsPayload,
+    int? revision,
+    Map<String, dynamic>? user,
+  })?>
+  _downloadWebDavSnapshotOrNull() async {
+    final auth = base64Encode(utf8.encode('$webdavUser:$_webdavPass'));
+    final resp = await _client
+        .get(
+          Uri.parse('$webdavUrl/FreeMyFinance_sync.json'),
+          headers: {'Authorization': 'Basic $auth'},
+        )
+        .timeout(const Duration(seconds: 20));
+    if (resp.statusCode == 404 ||
+        (resp.statusCode == 200 && resp.bodyBytes.isEmpty)) {
+      return null;
+    }
+    if (resp.statusCode != 200) {
+      throw CloudSyncException('云端暂无备份文件（HTTP ${resp.statusCode}）');
+    }
+    return _decodeWebDavSnapshotBody(utf8.decode(resp.bodyBytes));
+  }
+
+  Future<({
+    String ledgerPayload,
+    String rulesPayload,
+    String settingsPayload,
+    int? revision,
+    Map<String, dynamic>? user,
+  })>
+  _decodeWebDavSnapshotBody(String rawText) async {
     final probe = jsonDecode(rawText);
     if (probe is Map && probe['format'] == 'FreeMyFinanceEncrypted') {
       if (_webdavEncKey == null || _webdavEncKey!.isEmpty) {
@@ -1392,16 +1455,23 @@ class CloudSyncController extends ChangeNotifier {
     );
   }
 
-  Future<void> _mergeRulesPayload(String rulesPayload) async {
+  Future<void> _mergeRulesPayload(
+    String rulesPayload, {
+    bool preferLocal = false,
+  }) async {
     if (rulesPayload.isEmpty) return;
     try {
       final list = jsonDecode(rulesPayload) as List<dynamic>;
       final store = CaptureRuleStore();
+      final existing = preferLocal ? await store.loadAll() : const {};
       for (final item in list) {
         if (item is Map<String, dynamic>) {
           final rule = LearnedCaptureRule.fromJson(item);
           if ((rule.merchant.isNotEmpty || rule.keywordList.isNotEmpty) &&
               rule.category.isNotEmpty) {
+            if (preferLocal && existing.containsKey(rule.storageKey)) {
+              continue;
+            }
             await store.saveRule(rule);
           }
         }
@@ -1552,9 +1622,19 @@ class CloudSyncController extends ChangeNotifier {
   }
 
   /// Pulls remote latest snapshot, 3-way merges with local ledger, applies locally, and uploads.
-  Future<void> _mergeWithRemoteAndPush(Ledger ledger) async {
+  Future<void> _mergeWithRemoteAndPush(
+    Ledger ledger, {
+    ({
+      String ledgerPayload,
+      String rulesPayload,
+      String settingsPayload,
+      int? revision,
+      Map<String, dynamic>? user,
+    })?
+    prefetchedRemote,
+  }) async {
     final localBackup = ledger.exportBackup(forCloudSync: true);
-    final remote = await _downloadRemoteSnapshot();
+    final remote = prefetchedRemote ?? await _downloadRemoteSnapshot();
     if (remote.user != null) {
       await _adoptRemoteUserFields(remote.user);
     }
@@ -1574,8 +1654,8 @@ class CloudSyncController extends ChangeNotifier {
       rethrow;
     }
     effectiveBookkeepingDays(ledger);
-    await _applyRestoredSettings(remote.settingsPayload);
-    await _mergeRulesPayload(remote.rulesPayload);
+    await _applyRestoredSettings(remote.settingsPayload, preferLocal: true);
+    await _mergeRulesPayload(remote.rulesPayload, preferLocal: true);
 
     final mergedBundle = await _collectLocalSyncBundle(ledger);
     final uploaded = await _uploadBundle(
@@ -1601,6 +1681,11 @@ class CloudSyncController extends ChangeNotifier {
         _suppressNextAutoPush = false;
         rethrow;
       }
+      await _applyRestoredSettings(
+        latestRemote.settingsPayload,
+        preferLocal: true,
+      );
+      await _mergeRulesPayload(latestRemote.rulesPayload, preferLocal: true);
       final retryBundle = await _collectLocalSyncBundle(ledger);
       final ok = await _uploadBundle(
         ledger: ledger,
@@ -1695,9 +1780,8 @@ class CloudSyncController extends ChangeNotifier {
       }
 
       if (mode == CloudSyncMode.webdav) {
-        final meta = await fetchMeta();
-        if (meta.hasData) {
-          final remote = await _downloadRemoteSnapshot();
+        final remote = await _downloadWebDavSnapshotOrNull();
+        if (remote != null) {
           final remoteHash = await _computeSyncHash(
             backupJson: remote.ledgerPayload,
             rulesJson: remote.rulesPayload,
@@ -1721,11 +1805,11 @@ class CloudSyncController extends ChangeNotifier {
           }
           if (remote.ledgerPayload.isNotEmpty &&
               remote.ledgerPayload != _lastSyncedBackup) {
-            await _mergeWithRemoteAndPush(ledger);
+            await _mergeWithRemoteAndPush(ledger, prefetchedRemote: remote);
             return CloudSyncOutcome.merged;
           }
         }
-        if (!hasLocalChanges && meta.hasData) {
+        if (!hasLocalChanges && remote != null) {
           return CloudSyncOutcome.upToDate;
         }
         await _uploadBundle(

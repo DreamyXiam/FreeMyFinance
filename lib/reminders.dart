@@ -39,13 +39,10 @@ class ReminderService {
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS);
 
-  Future<void> _init() async {
+  Future<void> _initPluginOnly() async {
     if (!isSupported) {
       throw UnsupportedError('目前仅支持 Android 与 iOS');
     }
-    tzdata.initializeTimeZones();
-    final info = await FlutterTimezone.getLocalTimezone();
-    tz.setLocalLocation(resolveTimeZoneLocation(info.identifier));
     await _plugin.initialize(
       settings: const InitializationSettings(
         android: AndroidInitializationSettings('ic_notification'),
@@ -56,6 +53,20 @@ class ReminderService {
         ),
       ),
     );
+  }
+
+  Future<void> _init() async {
+    if (!isSupported) {
+      throw UnsupportedError('目前仅支持 Android 与 iOS');
+    }
+    tzdata.initializeTimeZones();
+    try {
+      final info = await FlutterTimezone.getLocalTimezone();
+      tz.setLocalLocation(resolveTimeZoneLocation(info.identifier));
+    } catch (_) {
+      tz.setLocalLocation(resolveTimeZoneLocation(DateTime.now().timeZoneName));
+    }
+    await _initPluginOnly();
   }
 
   Future<bool> _requestPermission() async {
@@ -117,8 +128,12 @@ class ReminderService {
   }
 
   Future<void> disable() async {
-    await _init();
-    await _plugin.cancel(id: _reminderId);
+    try {
+      await _initPluginOnly();
+      await _plugin.cancel(id: _reminderId);
+    } catch (_) {
+      // Even if plugin/timezone init fails on a device, still persist disabled state.
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('daily_reminder_enabled', false);
   }

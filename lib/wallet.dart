@@ -812,7 +812,9 @@ class _WalletCardBack extends StatelessWidget {
     final balanceText = showBalance
         ? '${_symbol(account.currency)} ${_money(balance)}'
         : '****';
-    final codeTail = account.lastFour.isEmpty ? '888' : account.lastFour;
+    final tailText = account.lastFour.isNotEmpty
+        ? '尾号 ${account.lastFour}'
+        : '';
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(20),
@@ -834,9 +836,9 @@ class _WalletCardBack extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const SizedBox(height: 18),
+            const SizedBox(height: 16),
             Container(
-              height: 38,
+              height: 36,
               decoration: const BoxDecoration(
                 gradient: LinearGradient(
                   colors: [
@@ -874,26 +876,51 @@ class _WalletCardBack extends StatelessWidget {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black45,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      '••• $codeTail',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1,
+                  if (tailText.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      height: 30,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: Colors.black45,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        tailText,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.5,
+                        ),
                       ),
                     ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  _backChip(
+                    '${Account.kindLabels[account.kind] ?? '账户'} · ${account.currency}',
                   ),
+                  if (account.expiry.isNotEmpty)
+                    _backChip('有效期 ${account.expiry}'),
+                  if (account.creditLimitCents != null)
+                    _backChip(
+                      '额度 ${_symbol(account.currency)}${_money(account.creditLimitCents!)}',
+                      accent: true,
+                    ),
+                  if (account.statementDay != null)
+                    _backChip('账单日 ${account.statementDay}日'),
+                  if (account.paymentDay != null)
+                    _backChip('还款日 ${account.paymentDay}日'),
                 ],
               ),
             ),
@@ -909,30 +936,13 @@ class _WalletCardBack extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          '${Account.kindLabels[account.kind] ?? '账户'} · ${account.currency}'
-                          '${account.expiry.isEmpty ? '' : ' · 有效期 ${account.expiry}'}',
+                          _valueLabel(account.kind),
                           style: const TextStyle(
                             color: Colors.white70,
                             fontSize: 11,
                           ),
                         ),
-                        if (account.creditLimitCents != null)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 2),
-                            child: Text(
-                              '额度 ${_symbol(account.currency)}${_money(account.creditLimitCents!)}'
-                              '${account.statementDay != null ? ' · 账单日 ${account.statementDay}日' : ''}'
-                              '${account.paymentDay != null ? ' · 还款日 ${account.paymentDay}日' : ''}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Color(0xFFFFD166),
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 2),
                         Text(
                           balanceText,
                           maxLines: 1,
@@ -964,6 +974,27 @@ class _WalletCardBack extends StatelessWidget {
       ),
     );
   }
+
+  Widget _backChip(String text, {bool accent = false}) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+    decoration: BoxDecoration(
+      color: accent
+          ? const Color(0x33FFD166)
+          : Colors.black.withValues(alpha: 0.24),
+      borderRadius: BorderRadius.circular(8),
+      border: accent
+          ? Border.all(color: const Color(0x88FFD166), width: 0.6)
+          : null,
+    ),
+    child: Text(
+      text,
+      style: TextStyle(
+        color: accent ? const Color(0xFFFFD166) : Colors.white70,
+        fontSize: 10.5,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
 }
 
 class WalletCard extends StatelessWidget {
@@ -1036,32 +1067,32 @@ class WalletCard extends StatelessWidget {
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
+                    stops: [0.0, 0.28, 0.56, 1.0],
                     colors: [
-                      Color(0x99000000),
-                      Color(0x22000000),
-                      Color(0xbb000000),
+                      Color(0x9E000000),
+                      Color(0x18000000),
+                      Color(0x1E000000),
+                      Color(0xCC000000),
                     ],
                   ),
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.all(20),
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
                         Expanded(
                           child: Text(
-                            account.lastFour.isEmpty
-                                ? account.name
-                                : '${account.name} · ${account.lastFour}',
-                            maxLines: 2,
+                            account.name,
+                            maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
                               color: Colors.white,
-                              fontSize: 20,
+                              fontSize: 19,
                               fontWeight: FontWeight.w800,
                               shadows: [
                                 Shadow(color: Colors.black54, blurRadius: 5),
@@ -1073,79 +1104,122 @@ class WalletCard extends StatelessWidget {
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 10,
-                            vertical: 5,
+                            vertical: 4,
                           ),
                           decoration: BoxDecoration(
-                            color: const Color(0x55000000),
+                            color: const Color(0x66000000),
                             borderRadius: BorderRadius.circular(20),
                           ),
                           child: Text(
                             '${Account.kindLabels[account.kind] ?? '账户'} · ${account.currency}',
                             style: const TextStyle(
                               color: Colors.white,
-                              fontSize: 12,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                         ),
                       ],
                     ),
-                    if (account.expiry.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Text(
-                          '有效期 ${account.expiry}',
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontSize: 11,
-                          ),
-                        ),
-                      ),
-                    if (account.showNoteOnCard && account.note.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Text(
-                          account.note,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontSize: 11,
-                          ),
-                        ),
-                      ),
                     const Spacer(),
-                    Text(
-                      _valueLabel(account.kind),
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 13,
+                    if (account.lastFour.isNotEmpty ||
+                        account.expiry.isNotEmpty ||
+                        (account.showNoteOnCard && account.note.isNotEmpty))
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Row(
+                          children: [
+                            if (account.lastFour.isNotEmpty) ...[
+                              Text(
+                                '•••• ${account.lastFour}',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 1.2,
+                                  shadows: [
+                                    Shadow(
+                                      color: Colors.black54,
+                                      blurRadius: 4,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                            ],
+                            if (account.expiry.isNotEmpty) ...[
+                              Text(
+                                '有效期 ${account.expiry}',
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                            ],
+                            if (account.showNoteOnCard &&
+                                account.note.isNotEmpty)
+                              Expanded(
+                                child: Text(
+                                  account.note,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: (account.lastFour.isEmpty &&
+                                          account.expiry.isEmpty)
+                                      ? TextAlign.start
+                                      : TextAlign.end,
+                                  style: const TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 4),
                     Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
                         Expanded(
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              balanceText,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 28,
-                                fontWeight: FontWeight.w800,
-                                shadows: [
-                                  Shadow(color: Colors.black54, blurRadius: 5),
-                                ],
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                _valueLabel(account.kind),
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 11.5,
+                                ),
                               ),
-                            ),
+                              const SizedBox(height: 2),
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  balanceText,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 27,
+                                    fontWeight: FontWeight.w800,
+                                    shadows: [
+                                      Shadow(
+                                        color: Colors.black54,
+                                        blurRadius: 5,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                         const SizedBox(width: 12),
                         AccountIcon(
                           name: account.name,
                           pngBase64: account.iconPngBase64,
-                          size: 34,
+                          size: 32,
                         ),
                       ],
                     ),
