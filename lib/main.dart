@@ -3945,7 +3945,15 @@ class _RecurringPageState extends State<RecurringPage> {
                         try {
                           await widget.ledger.setRecurringEnabled(r.id, value);
                           if (value) {
-                            await widget.ledger.applyRecurring(DateTime.now());
+                            final generated = await widget.ledger
+                                .applyRecurring(DateTime.now());
+                            if (context.mounted && generated > 0) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('已启用，并生成 $generated 笔到期账单'),
+                                ),
+                              );
+                            }
                           }
                         } catch (_) {
                           if (context.mounted) {
@@ -4208,25 +4216,59 @@ class _RecurringFormState extends State<RecurringForm> {
                       }
                       setState(() => saving = true);
                       try {
+                        final effectiveDay = frequency == 'weekly'
+                            ? start.day
+                            : day;
+                        final prev = widget.editing;
+                        final scheduleUnchanged = prev != null &&
+                            prev.startDate == start &&
+                            prev.day == effectiveDay &&
+                            prev.frequency == frequency;
+                        final nextDate = scheduleUnchanged
+                            ? prev.nextDate
+                            : (prev != null &&
+                                  prev.startDate == start &&
+                                  prev.frequency == frequency &&
+                                  frequency != 'weekly')
+                            ? () {
+                                final last = DateTime(
+                                  prev.nextDate.year,
+                                  prev.nextDate.month + 1,
+                                  0,
+                                ).day;
+                                final adjusted = DateTime(
+                                  prev.nextDate.year,
+                                  prev.nextDate.month,
+                                  effectiveDay.clamp(1, last),
+                                );
+                                return adjusted.isBefore(start)
+                                    ? computeNextRecurringDate(
+                                        start: start,
+                                        day: effectiveDay,
+                                        frequency: frequency,
+                                      )
+                                    : adjusted;
+                              }()
+                            : computeNextRecurringDate(
+                                start: start,
+                                day: effectiveDay,
+                                frequency: frequency,
+                              );
                         final rule = Recurring(
-                          id: widget.editing?.id ?? uid(),
+                          id: prev?.id ?? uid(),
                           accountId: account,
                           cents: parseAmount(amount.text)!,
                           income: income,
                           category: category.text.trim(),
                           note: note.text.trim(),
-                          day: frequency == 'weekly' ? start.day : day,
-                          nextDate: computeNextRecurringDate(
-                            start: start,
-                            day: frequency == 'weekly' ? start.day : day,
-                            frequency: frequency,
-                          ),
+                          day: effectiveDay,
+                          nextDate: nextDate,
                           startDate: start,
                           endDate: end,
                           enabled: enabled,
                           frequency: frequency,
                         );
-                        if (widget.editing != null) {
+                        if (prev != null) {
                           await widget.ledger.updateRecurring(rule);
                         } else {
                           await widget.ledger.addRecurring(rule);
