@@ -3813,7 +3813,7 @@ class _RecurringPageState extends State<RecurringPage> {
     if (mounted) setState(() {});
   }
 
-  Future<void> addRule() async {
+  Future<void> addRule([Recurring? editing]) async {
     if (widget.ledger.accounts.isEmpty) {
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('请先添加账户')));
@@ -3823,7 +3823,7 @@ class _RecurringPageState extends State<RecurringPage> {
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => RecurringForm(ledger: widget.ledger),
+      builder: (_) => RecurringForm(ledger: widget.ledger, editing: editing),
     );
   }
 
@@ -3915,18 +3915,26 @@ class _RecurringPageState extends State<RecurringPage> {
           )
         else
           ...widget.ledger.recurring.map((r) {
-            final a = widget.ledger.accounts.firstWhere(
-              (a) => a.id == r.accountId,
+            final matchingAccounts = widget.ledger.accounts.where(
+              (acc) => acc.id == r.accountId,
             );
+            final a = matchingAccounts.isNotEmpty ? matchingAccounts.first : null;
+            final accountName = a?.name ?? '未知账户';
+            final sym = currencySymbol(a?.currency ?? 'CNY');
             final date =
                 '${r.nextDate.year}-${r.nextDate.month.toString().padLeft(2, '0')}-${r.nextDate.day.toString().padLeft(2, '0')}';
+            final endText = r.endDate == null
+                ? ''
+                : ' · 截止 ${r.endDate!.year}-${r.endDate!.month.toString().padLeft(2, '0')}-${r.endDate!.day.toString().padLeft(2, '0')}';
+            final statusText = r.isExpired ? '已结束' : '下次 $date';
             return Card(
               child: ListTile(
+                onTap: () => addRule(r),
                 title: Text(
-                  '${r.category} · ${r.income ? '收入' : '支出'} ${currencySymbol(a.currency)}${money(r.cents)}',
+                  '${r.category} · ${r.income ? '收入' : '支出'} $sym${money(r.cents)}',
                 ),
                 subtitle: Text(
-                  '${a.name} · ${const {'weekly': '每周', 'monthly': '每月', 'quarterly': '每季度', 'yearly': '每年'}[r.frequency]} · 下次 $date${r.endDate == null ? '' : ' · 截止 ${r.endDate!.year}/${r.endDate!.month}/${r.endDate!.day}'}${r.note.isEmpty ? '' : ' · ${r.note}'}',
+                  '$accountName · ${const {'weekly': '每周', 'monthly': '每月', 'quarterly': '每季度', 'yearly': '每年'}[r.frequency]} · $statusText$endText${r.note.isEmpty ? '' : ' · ${r.note}'}',
                 ),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -3965,16 +3973,15 @@ class _RecurringPageState extends State<RecurringPage> {
 
 class RecurringForm extends StatefulWidget {
   final Ledger ledger;
-  const RecurringForm({super.key, required this.ledger});
+  final Recurring? editing;
+  const RecurringForm({super.key, required this.ledger, this.editing});
   @override
   State<RecurringForm> createState() => _RecurringFormState();
 }
 
 class _RecurringFormState extends State<RecurringForm> {
   final form = GlobalKey<FormState>();
-  final amount = TextEditingController(),
-      category = TextEditingController(text: '其他支出'),
-      note = TextEditingController();
+  late final TextEditingController amount, category, note;
   late String account;
   bool income = false, saving = false, enabled = true;
   String frequency = 'monthly';
@@ -3984,9 +3991,28 @@ class _RecurringFormState extends State<RecurringForm> {
   @override
   void initState() {
     super.initState();
-    account = widget.ledger.accounts.first.id;
-    start = DateTime(start.year, start.month, start.day);
-    day = start.day;
+    final e = widget.editing;
+    if (e != null) {
+      account = widget.ledger.accounts.any((a) => a.id == e.accountId)
+          ? e.accountId
+          : widget.ledger.accounts.first.id;
+      income = e.income;
+      enabled = e.enabled;
+      frequency = e.frequency;
+      day = e.day;
+      start = e.startDate;
+      end = e.endDate;
+      amount = TextEditingController(text: money(e.cents));
+      category = TextEditingController(text: e.category);
+      note = TextEditingController(text: e.note);
+    } else {
+      account = widget.ledger.accounts.first.id;
+      start = DateTime(start.year, start.month, start.day);
+      day = start.day;
+      amount = TextEditingController();
+      category = TextEditingController(text: '其他支出');
+      note = TextEditingController();
+    }
   }
 
   @override
@@ -4013,7 +4039,7 @@ class _RecurringFormState extends State<RecurringForm> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              '添加周期账单',
+              widget.editing == null ? '添加周期账单' : '编辑周期账单',
               style: TextStyle(
                 fontSize: 23,
                 fontWeight: FontWeight.w800,
@@ -4067,18 +4093,20 @@ class _RecurringFormState extends State<RecurringForm> {
             ),
             Wrap(
               spacing: 6,
-              children:
-                  (income
-                          ? const ['薪水', '生活费', '副业收入', '投资汇报', '其他收入']
-                          : const ['订阅', 'AI/软件', '固定生活支出', '其他费用'])
-                      .map(
-                        (label) => ActionChip(
-                          label: Text(label),
-                          onPressed: () =>
-                              setState(() => category.text = label),
-                        ),
-                      )
-                      .toList(),
+              children: <String>{
+                ...widget.ledger.categoriesFor(income),
+                ...(income
+                    ? const ['薪水', '生活费', '副业收入', '投资回报', '其他收入']
+                    : const ['订阅', 'AI/软件', '固定生活支出', '其他费用']),
+              }
+                  .take(8)
+                  .map(
+                    (label) => ActionChip(
+                      label: Text(label),
+                      onPressed: () => setState(() => category.text = label),
+                    ),
+                  )
+                  .toList(),
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
@@ -4124,7 +4152,14 @@ class _RecurringFormState extends State<RecurringForm> {
                   firstDate: DateTime(2000),
                   lastDate: DateTime(2100),
                 );
-                if (d != null && mounted) setState(() => start = d);
+                if (d != null && mounted) {
+                  setState(() {
+                    start = DateTime(d.year, d.month, d.day);
+                    if (end != null && end!.isBefore(start)) {
+                      end = null;
+                    }
+                  });
+                }
               },
             ),
             ListTile(
@@ -4133,7 +4168,7 @@ class _RecurringFormState extends State<RecurringForm> {
               subtitle: Text(
                 end == null
                     ? '不设结束日期'
-                    : '${end!.year}-${end!.month}-${end!.day}',
+                    : '${end!.year}-${end!.month.toString().padLeft(2, '0')}-${end!.day.toString().padLeft(2, '0')}',
               ),
               trailing: end == null
                   ? const Icon(Icons.calendar_today_outlined)
@@ -4173,52 +4208,29 @@ class _RecurringFormState extends State<RecurringForm> {
                       }
                       setState(() => saving = true);
                       try {
-                        await widget.ledger.addRecurring(
-                          Recurring(
-                            id: uid(),
-                            accountId: account,
-                            cents: parseAmount(amount.text)!,
-                            income: income,
-                            category: category.text.trim(),
-                            note: note.text.trim(),
+                        final rule = Recurring(
+                          id: widget.editing?.id ?? uid(),
+                          accountId: account,
+                          cents: parseAmount(amount.text)!,
+                          income: income,
+                          category: category.text.trim(),
+                          note: note.text.trim(),
+                          day: frequency == 'weekly' ? start.day : day,
+                          nextDate: computeNextRecurringDate(
+                            start: start,
                             day: frequency == 'weekly' ? start.day : day,
-                            nextDate: frequency == 'weekly'
-                                ? start
-                                : () {
-                                    var candidate = DateTime(
-                                      start.year,
-                                      start.month,
-                                      day.clamp(
-                                        1,
-                                        DateTime(
-                                          start.year,
-                                          start.month + 1,
-                                          0,
-                                        ).day,
-                                      ),
-                                    );
-                                    if (candidate.isBefore(start)) {
-                                      candidate = DateTime(
-                                        start.year,
-                                        start.month + 1,
-                                        day.clamp(
-                                          1,
-                                          DateTime(
-                                            start.year,
-                                            start.month + 2,
-                                            0,
-                                          ).day,
-                                        ),
-                                      );
-                                    }
-                                    return candidate;
-                                  }(),
-                            startDate: start,
-                            endDate: end,
-                            enabled: enabled,
                             frequency: frequency,
                           ),
+                          startDate: start,
+                          endDate: end,
+                          enabled: enabled,
+                          frequency: frequency,
                         );
+                        if (widget.editing != null) {
+                          await widget.ledger.updateRecurring(rule);
+                        } else {
+                          await widget.ledger.addRecurring(rule);
+                        }
                         if (context.mounted) Navigator.pop(context);
                       } catch (_) {
                         if (context.mounted) {

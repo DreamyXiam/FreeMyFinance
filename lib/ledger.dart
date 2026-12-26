@@ -146,6 +146,32 @@ class Entry {
   );
 }
 
+DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
+
+DateTime computeNextRecurringDate({
+  required DateTime start,
+  required int day,
+  required String frequency,
+}) {
+  final s = _dateOnly(start);
+  if (frequency == 'weekly') return s;
+  final last = DateTime(s.year, s.month + 1, 0).day;
+  final candidate = DateTime(s.year, s.month, day.clamp(1, last));
+  if (!candidate.isBefore(s)) return candidate;
+  // Advance by 1 month for monthly/quarterly/yearly so the first occurrence is
+  // on the earliest valid day >= startDate (never skipping an entire year/quarter
+  // accidentally when startDate is past day-of-month? No: for quarterly/yearly,
+  // advance by the rule's own interval!).
+  final stepMonths = frequency == 'yearly'
+      ? 12
+      : frequency == 'quarterly'
+      ? 3
+      : 1;
+  final nextMonth = DateTime(s.year, s.month + stepMonths);
+  final nextLast = DateTime(nextMonth.year, nextMonth.month + 1, 0).day;
+  return DateTime(nextMonth.year, nextMonth.month, day.clamp(1, nextLast));
+}
+
 class Recurring {
   final String id, accountId, category, note;
   final int cents, day;
@@ -163,12 +189,16 @@ class Recurring {
     required this.category,
     required this.note,
     required this.day,
-    required this.nextDate,
+    required DateTime nextDate,
     DateTime? startDate,
-    this.endDate,
+    DateTime? endDate,
     this.frequency = 'monthly',
     this.enabled = true,
-  }) : startDate = startDate ?? nextDate;
+  }) : nextDate = _dateOnly(nextDate),
+       startDate = _dateOnly(startDate ?? nextDate),
+       endDate = endDate == null ? null : _dateOnly(endDate);
+
+  bool get isExpired => endDate != null && nextDate.isAfter(endDate!);
   Map<String, dynamic> toJson() => {
     'id': id,
     'accountId': accountId,
@@ -214,7 +244,10 @@ class Recurring {
       );
   Recurring advance() {
     if (frequency == 'weekly') {
-      return copyWith(nextDate: nextDate.add(const Duration(days: 7)));
+      // Pure calendar arithmetic avoids DST hour drift from Duration(days: 7).
+      return copyWith(
+        nextDate: DateTime(nextDate.year, nextDate.month, nextDate.day + 7),
+      );
     }
     final months = frequency == 'yearly'
         ? 12
@@ -1035,9 +1068,8 @@ class Ledger extends ChangeNotifier {
     );
   }
 
-  Future<void> addRecurring(Recurring rule) async {
+  void _validateRecurring(Recurring rule) {
     if (rule.id.isEmpty ||
-        recurring.any((r) => r.id == rule.id) ||
         !accounts.any((a) => a.id == rule.accountId) ||
         rule.cents <= 0 ||
         rule.day < 1 ||
@@ -1058,7 +1090,29 @@ class Ledger extends ChangeNotifier {
         rule.nextDate.day != (rule.day < last ? rule.day : last)) {
       throw StateError('周期日期无效');
     }
+  }
+
+  Future<void> addRecurring(Recurring rule) async {
+    if (recurring.any((r) => r.id == rule.id)) {
+      throw StateError('周期账单已存在');
+    }
+    _validateRecurring(rule);
     await _commit([...accounts], [...entries], rules: [...recurring, rule]);
+  }
+
+  Future<void> updateRecurring(Recurring rule) async {
+    if (!recurring.any((r) => r.id == rule.id)) {
+      throw StateError('周期规则不存在');
+    }
+    _validateRecurring(rule);
+    await _commit(
+      [...accounts],
+      [...entries],
+      rules: [
+        for (final r in recurring)
+          if (r.id == rule.id) rule else r,
+      ],
+    );
   }
 
   Future<void> deleteRecurring(String id) async => _commit(
