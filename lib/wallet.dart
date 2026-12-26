@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import 'be_ui.dart';
@@ -63,10 +64,10 @@ class _WalletPageState extends State<WalletPage>
   late final AnimationController _controller;
   late final AnimationController _flipController;
   late final AnimationController _tiltResetController;
-  Animation<double>? _animation;
   final Map<String, Widget> _cardCache = {};
   final math.Random _rng = math.Random();
   double _position = 0;
+  double _dragRawPosition = 0;
   int _lastHapticIndex = 0;
   String _currency = '全部';
   bool _sortByName = false;
@@ -87,16 +88,14 @@ class _WalletPageState extends State<WalletPage>
   void initState() {
     super.initState();
     _controller =
-        AnimationController(
-          vsync: this,
-          duration: const Duration(milliseconds: 520),
-        )..addListener(() {
-          if (_animation != null && mounted) {
-            final next = _animation!.value;
-            _checkHaptic(next);
-            setState(() => _position = next);
-          }
-        });
+        AnimationController.unbounded(vsync: this)
+          ..addListener(() {
+            if (mounted) {
+              final next = _controller.value;
+              _checkHaptic(next);
+              setState(() => _position = next);
+            }
+          });
     _flipController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 460),
@@ -207,7 +206,11 @@ class _WalletPageState extends State<WalletPage>
     _tiltResetController.forward(from: 0);
   }
 
-  void _goTo(int value, {int durationMs = 520}) {
+  void _goTo(
+    int value, {
+    double velocity = 0.0,
+    int? durationMs,
+  }) {
     final items = _items;
     if (items.isEmpty) return;
     final index = value.clamp(0, items.length - 1);
@@ -215,17 +218,28 @@ class _WalletPageState extends State<WalletPage>
       _resetFlipIfNeeded();
     }
     _controller.stop();
-    _controller.duration = Duration(milliseconds: durationMs);
     if (MediaQuery.disableAnimationsOf(context)) {
       _checkHaptic(index.toDouble());
       setState(() => _position = index.toDouble());
       return;
     }
-    _animation = Tween<double>(
-      begin: _position,
-      end: index.toDouble(),
-    ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeOutBack));
-    _controller.forward(from: 0);
+    final distance = (index - _position).abs();
+    // Use critically-damped-leaning spring physics so flick velocity carries
+    // straight into the settle animation with zero awkward catch/brake.
+    final spring = durationMs != null
+        ? const SpringDescription(mass: 1.0, stiffness: 110.0, damping: 18.0)
+        : SpringDescription(
+            mass: 1.0,
+            stiffness: distance > 1.8 ? 165.0 : 210.0,
+            damping: distance > 1.8 ? 22.5 : 25.0,
+          );
+    final sim = SpringSimulation(
+      spring,
+      _position,
+      index.toDouble(),
+      velocity.clamp(-14.0, 14.0),
+    );
+    _controller.animateWith(sim);
   }
 
   double _rubberBandPosition(double raw, int count) {
@@ -576,12 +590,12 @@ class _WalletPageState extends State<WalletPage>
                           onVerticalDragStart: (_) {
                             _controller.stop();
                             _tiltResetController.stop();
+                            _dragRawPosition = _position;
                           },
                           onVerticalDragUpdate: (d) {
-                            final rawNext =
-                                _position - (d.primaryDelta ?? 0) / step;
+                            _dragRawPosition -= (d.primaryDelta ?? 0) / step;
                             final bounded = _rubberBandPosition(
-                              rawNext,
+                              _dragRawPosition,
                               items.length,
                             );
                             if ((bounded - _position).abs() > 0.12 &&
@@ -607,10 +621,15 @@ class _WalletPageState extends State<WalletPage>
                           },
                           onVerticalDragEnd: (d) {
                             _releaseTilt();
-                            final velocity = d.primaryVelocity ?? 0;
-                            _goTo(
-                              (_position - velocity / (step * 4.4)).round(),
-                            );
+                            final rawVel = d.primaryVelocity ?? 0;
+                            final indexVel = -rawVel / step;
+                            var target = (_position + indexVel * 0.24).round();
+                            // Guarantee a responsive 1-card advance on quick short flicks.
+                            if (target == _position.round() &&
+                                rawVel.abs() > 260) {
+                              target += rawVel < 0 ? 1 : -1;
+                            }
+                            _goTo(target, velocity: indexVel);
                           },
                           onDoubleTap: _toggleFlip,
                           onTapCancel: _releaseTilt,
@@ -726,6 +745,9 @@ class _WalletPageState extends State<WalletPage>
       flipAngle: isSelected ? flipAngle : 0,
     );
     final dimOpacity = (abs * 0.14).clamp(0.0, 0.42);
+    final edgeOpacity = abs <= 2.1
+        ? 1.0
+        : (1.0 - (abs - 2.1) * 0.45).clamp(0.0, 1.0);
     final sheenStrength = isSelected
         ? (0.14 + _tilt.distance * 0.22 + math.sin(flipAngle).abs() * 0.25)
               .clamp(0.0, 0.48)
@@ -747,46 +769,49 @@ class _WalletPageState extends State<WalletPage>
       content = _cachedCard(account);
     }
 
-    return Transform(
-      alignment: Alignment.center,
-      transform: matrix,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          content,
-          if (sheenStrength > 0.01)
-            IgnorePointer(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(20),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment(-1.1 + _tilt.dx * 0.9, -1.0 + _tilt.dy),
-                      end: Alignment(1.1 + _tilt.dx * 0.9, 1.0 + _tilt.dy),
-                      colors: [
-                        Colors.white.withValues(alpha: 0),
-                        Colors.white.withValues(alpha: sheenStrength * 0.55),
-                        const Color(
-                          0xFFA5F3FC,
-                        ).withValues(alpha: sheenStrength * 0.35),
-                        Colors.white.withValues(alpha: 0),
-                      ],
-                      stops: const [0.18, 0.48, 0.58, 0.85],
+    return Opacity(
+      opacity: edgeOpacity,
+      child: Transform(
+        alignment: Alignment.center,
+        transform: matrix,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            content,
+            if (sheenStrength > 0.01)
+              IgnorePointer(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(20),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment(-1.1 + _tilt.dx * 0.9, -1.0 + _tilt.dy),
+                        end: Alignment(1.1 + _tilt.dx * 0.9, 1.0 + _tilt.dy),
+                        colors: [
+                          Colors.white.withValues(alpha: 0),
+                          Colors.white.withValues(alpha: sheenStrength * 0.55),
+                          const Color(
+                            0xFFA5F3FC,
+                          ).withValues(alpha: sheenStrength * 0.35),
+                          Colors.white.withValues(alpha: 0),
+                        ],
+                        stops: const [0.18, 0.48, 0.58, 0.85],
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-          if (dimOpacity > 0.01)
-            IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(20),
-                  color: Colors.black.withValues(alpha: dimOpacity),
+            if (dimOpacity > 0.01)
+              IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(20),
+                    color: Colors.black.withValues(alpha: dimOpacity),
+                  ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
