@@ -443,6 +443,7 @@ void main() {
     expect(find.text('-¥ 32.50'), findsOneWidget);
 
     await t.ensureVisible(find.text('确认入账'));
+    await t.pumpAndSettle();
     await t.tap(find.text('确认入账'));
     await t.pumpAndSettle();
 

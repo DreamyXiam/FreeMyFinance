@@ -543,12 +543,20 @@ class CaptureRuleStore {
   }) async {
     final key = rule.storageKey;
     if (key.isEmpty) return;
+    final normMerchant = normalizeMerchantKey(rule.merchant);
     if (!allowGeneric &&
         rule.keywordList.isEmpty &&
-        (key == '微信支付' || key == '支付宝')) {
+        (normMerchant == '微信支付' || normMerchant == '支付宝')) {
       return;
     }
     final all = await loadAll();
+    // Clean up legacy unprefixed entry for the same merchant & direction on save.
+    if (normMerchant.isNotEmpty) {
+      final legacy = all[normMerchant];
+      if (legacy != null && legacy.income == rule.income) {
+        all.remove(normMerchant);
+      }
+    }
     all[key] = rule;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
@@ -560,10 +568,18 @@ class CaptureRuleStore {
   Future<void> deleteRule(String merchantOrKey) async {
     final all = await loadAll();
     final directRemoved = all.remove(merchantOrKey) != null;
-    final normalizedKey = normalizeMerchantKey(merchantOrKey);
-    final normalizedRemoved =
-        normalizedKey.isNotEmpty && all.remove(normalizedKey) != null;
-    if (!directRemoved && !normalizedRemoved) return;
+    final isPrefixed =
+        merchantOrKey.startsWith('exp:') || merchantOrKey.startsWith('inc:');
+    var extraRemoved = false;
+    if (!isPrefixed) {
+      final normalizedKey = normalizeMerchantKey(merchantOrKey);
+      if (normalizedKey.isNotEmpty) {
+        if (all.remove(normalizedKey) != null) extraRemoved = true;
+        if (all.remove('exp:$normalizedKey') != null) extraRemoved = true;
+        if (all.remove('inc:$normalizedKey') != null) extraRemoved = true;
+      }
+    }
+    if (!directRemoved && !extraRemoved) return;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       _prefsKey,

@@ -664,7 +664,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         (p) => p.id == action.captureId,
         orElse: () => payments.first,
       );
-      if (CaptureRuleStore.isDuplicateInLedger(payment, ledger)) {
+      final strictDedupe = await CaptureRuleStore.isStrictDuplicateEnabled();
+    if (CaptureRuleStore.isDuplicateInLedger(
+      payment,
+      ledger,
+      strict: strictDedupe,
+    )) {
         await _autoCaptureBridge.removePending(payment.id);
         await _refreshPendingCaptures();
         if (mounted) {
@@ -796,8 +801,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     try {
       final items = await _autoCaptureBridge.getPendingPayments();
       final unique = <ParsedPayment>[];
+      final strictDedupe = await CaptureRuleStore.isStrictDuplicateEnabled();
       for (final item in items) {
-        if (CaptureRuleStore.isDuplicateInLedger(item, ledger)) {
+        if (CaptureRuleStore.isDuplicateInLedger(
+          item,
+          ledger,
+          strict: strictDedupe,
+        )) {
           await _autoCaptureBridge.removePending(item.id);
         } else {
           unique.add(item);
@@ -855,7 +865,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       }
       return;
     }
-    if (CaptureRuleStore.isDuplicateInLedger(payment, ledger)) {
+    final strictDedupe = await CaptureRuleStore.isStrictDuplicateEnabled();
+    if (CaptureRuleStore.isDuplicateInLedger(
+      payment,
+      ledger,
+      strict: strictDedupe,
+    )) {
       await _autoCaptureBridge.removePending(payment.id);
       await _refreshPendingCaptures();
       if (mounted) {
@@ -3055,7 +3070,8 @@ class _ReportViewState extends State<ReportView> {
     final matchingAccounts = widget.ledger.accounts
         .where((a) => a.currency == currency)
         .toList();
-    final selectedAccountName = selectedAccount.isEmpty
+    final selectedAccountName =
+        (selectedAccount.isEmpty || matchingAccounts.isEmpty)
         ? '全部账户'
         : matchingAccounts
               .firstWhere(

@@ -48,6 +48,7 @@ class _AutoCapturePageState extends State<AutoCapturePage>
   bool _flipOcrSupported = false;
   bool _flipOcrEnabled = false;
   bool _flipOcrPaymentAppsOnly = true;
+  bool _strictDedupe = true;
   bool _handledInitialEdit = false;
   bool _handledInitialImage = false;
   bool _recognizingOcr = false;
@@ -91,8 +92,13 @@ class _AutoCapturePageState extends State<AutoCapturePage>
     final flipPaymentOnly = await _bridge.isFlipOcrPaymentAppsOnly();
     final payments = await _bridge.getPendingPayments();
     final uniquePayments = <ParsedPayment>[];
+    final strictDedupe = await CaptureRuleStore.isStrictDuplicateEnabled();
     for (final p in payments) {
-      if (CaptureRuleStore.isDuplicateInLedger(p, widget.ledger)) {
+      if (CaptureRuleStore.isDuplicateInLedger(
+        p,
+        widget.ledger,
+        strict: strictDedupe,
+      )) {
         await _bridge.removePending(p.id);
       } else {
         uniquePayments.add(p);
@@ -113,6 +119,7 @@ class _AutoCapturePageState extends State<AutoCapturePage>
       _flipOcrSupported = flipSupported;
       _flipOcrEnabled = flipEnabled;
       _flipOcrPaymentAppsOnly = flipPaymentOnly;
+      _strictDedupe = strictDedupe;
       _engine = !_bridge.isSupported ? ScreenshotEngine.ai : storedEngine;
       _rules = rules;
       _debugLogs = logs;
@@ -255,8 +262,13 @@ class _AutoCapturePageState extends State<AutoCapturePage>
       final rules = await _ruleStore.loadAll();
       final added = <SuggestedCapture>[];
       var skippedDupes = 0;
+      final strictDedupe = await CaptureRuleStore.isStrictDuplicateEnabled();
       for (final p in parsed) {
-        if (CaptureRuleStore.isDuplicateInLedger(p, widget.ledger)) {
+        if (CaptureRuleStore.isDuplicateInLedger(
+          p,
+          widget.ledger,
+          strict: strictDedupe,
+        )) {
           skippedDupes++;
           continue;
         }
@@ -366,7 +378,12 @@ class _AutoCapturePageState extends State<AutoCapturePage>
       rawText: item.payment.rawText,
       capturedAt: finalDate,
     );
-    if (CaptureRuleStore.isDuplicateInLedger(candidate, widget.ledger)) {
+    final strictDedupe = await CaptureRuleStore.isStrictDuplicateEnabled();
+    if (CaptureRuleStore.isDuplicateInLedger(
+      candidate,
+      widget.ledger,
+      strict: strictDedupe,
+    )) {
       if (isSimulated) {
         _simulated = _simulated
             .where((e) => e.payment.id != item.payment.id)
@@ -938,6 +955,12 @@ class _AutoCapturePageState extends State<AutoCapturePage>
     if (mounted) setState(() => _flipOcrPaymentAppsOnly = next);
   }
 
+  Future<void> _toggleStrictDedupe(bool next) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(CaptureRuleStore.strictDuplicatePrefKey, next);
+    if (mounted) setState(() => _strictDedupe = next);
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = BeColors.of(context);
@@ -1209,6 +1232,16 @@ class _AutoCapturePageState extends State<AutoCapturePage>
                               onChanged: _toggleFlipOcrPaymentAppsOnly,
                             ),
                           ],
+                          const Divider(height: 1),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('严格查重（推荐）'),
+                            subtitle: const Text(
+                              '开启：同日同金额且（同商户或 2 分钟内）自动合并，防止通知与翻转重复入队；关闭：需同商户且 2 分钟内才跳过，适合连刷多笔同金额账单。',
+                            ),
+                            value: _strictDedupe,
+                            onChanged: _toggleStrictDedupe,
+                          ),
                         ],
                       ),
                     ),
