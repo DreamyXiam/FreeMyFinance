@@ -78,13 +78,20 @@ class AiScreenshotRecognizer {
   Future<List<ParsedPayment>> recognizeBytes(
     Uint8List imageBytes, {
     required String apiKey,
+    Future<Map<String, dynamic>> Function({
+      required List<Map<String, dynamic>> messages,
+      int maxTokens,
+      Map<String, dynamic>? thinking,
+    })?
+    sharedChat,
     List<String> expenseCategories = const [],
     List<String> incomeCategories = const [],
     DateTime? now,
   }) async {
-    if (apiKey.trim().isEmpty) {
+    final trimmedKey = apiKey.trim();
+    if (trimmedKey.isEmpty && sharedChat == null) {
       throw const ScreenshotCaptureException(
-        '请先在「工具与设置 → AI 分析设置」填写 DeepSeek API Key',
+        '请先在「工具与设置 → AI 分析设置」填写 DeepSeek API Key 或登录云账号使用共享额度',
       );
     }
     if (imageBytes.isEmpty || imageBytes.length > 15 * 1024 * 1024) {
@@ -101,63 +108,85 @@ class AiScreenshotRecognizer {
         ? '支出可选分类：[${expenseCategories.join('、')}]；收入可选分类：[${incomeCategories.join('、')}]。请根据商户名、商品说明及截图中的账单分类/行业信息从上述列表中精确选择最匹配的一项填入 category。'
         : '';
 
-    late http.Response response;
-    try {
-      response = await client
-          .post(
-            Uri.parse('https://api.deepseek.com/chat/completions'),
-            headers: {
-              'Authorization': 'Bearer ${apiKey.trim()}',
-              'Content-Type': 'application/json',
-            },
-            body: jsonEncode({
-              'model': 'deepseek-flash',
-              'thinking': {'type': 'disabled'},
-              'stream': false,
-              'max_tokens': 1600,
-              'messages': [
-                {
-                  'role': 'system',
-                  'content':
-                      '你是个人记账账单截图识别助手。请从用户提供的微信、支付宝或银行支付/账单/红包/转账截图中提取所有真实收支记录，严格输出 JSON，不要输出任何额外解释或 Markdown。格式：'
-                      '{"items":[{"source":"wechat或alipay","amount":"正数两位小数如32.50","income":false,"merchant":"商户或对方名称（优先左上角标题/商户全称/收款方）","product":"商品或商品说明，若无或与商户相同留空","category":"从可选分类中选出最匹配的一项","payment_method":"零钱/花呗/完整银行卡名含4位尾号如招商银行储蓄卡(7890)，未知留空","date":"YYYY-MM-DD HH:mm，若截图只有月日则按当前年份补全"}]}。'
-                      '${categoryHint.isNotEmpty ? '$categoryHint ' : ''}'
-                      '注意：支出 income=false，收入/收款/收到红包/退款 income=true；忽略广告、优惠券、余额汇总、总支出统计行；如果没有有效账单返回 {"items":[]}。',
-                },
-                {
-                  'role': 'user',
-                  'content': [
-                    {
-                      'type': 'text',
-                      'text': '当前日期：$todayStr。请识别这张截图中的账单明细并返回 JSON。',
-                    },
-                    {
-                      'type': 'image_url',
-                      'image_url': {'url': dataUrl},
-                    },
-                  ],
-                },
-              ],
-            }),
-          )
-          .timeout(const Duration(seconds: 45));
-    } on Exception {
-      throw const ScreenshotCaptureException('连接 DeepSeek 失败，请检查网络后重试');
+    final messages = <Map<String, dynamic>>[
+      {
+        'role': 'system',
+        'content':
+            '你是个人记账账单截图识别助手。请从用户提供的微信、支付宝或银行支付/账单/红包/转账截图中提取所有真实收支记录，严格输出 JSON，不要输出任何额外解释或 Markdown。格式：'
+            '{"items":[{"source":"wechat或alipay","amount":"正数两位小数如32.50","income":false,"merchant":"商户或对方名称（优先左上角标题/商户全称/收款方）","product":"商品或商品说明，若无或与商户相同留空","category":"从可选分类中选出最匹配的一项","payment_method":"零钱/花呗/完整银行卡名含4位尾号如招商银行储蓄卡(7890)，未知留空","date":"YYYY-MM-DD HH:mm，若截图只有月日则按当前年份补全"}]}。'
+            '${categoryHint.isNotEmpty ? '$categoryHint ' : ''}'
+            '注意：支出 income=false，收入/收款/收到红包/退款 income=true；忽略广告、优惠券、余额汇总、总支出统计行；如果没有有效账单返回 {"items":[]}。',
+      },
+      {
+        'role': 'user',
+        'content': [
+          {
+            'type': 'text',
+            'text': '当前日期：$todayStr。请识别这张截图中的账单明细并返回 JSON。',
+          },
+          {
+            'type': 'image_url',
+            'image_url': {'url': dataUrl},
+          },
+        ],
+      },
+    ];
+
+    late Map<String, dynamic> body;
+    if (trimmedKey.isEmpty && sharedChat != null) {
+      try {
+        body = await sharedChat(
+          messages: messages,
+          maxTokens: 1600,
+          thinking: const {'type': 'disabled'},
+        );
+      } catch (e) {
+        final msg = e.toString().trim();
+        throw ScreenshotCaptureException(
+          msg.isNotEmpty ? msg : '共享 AI 截图识别失败，请稍后重试',
+        );
+      }
+    } else {
+      late http.Response response;
+      try {
+        response = await client
+            .post(
+              Uri.parse('https://api.deepseek.com/chat/completions'),
+              headers: {
+                'Authorization': 'Bearer $trimmedKey',
+                'Content-Type': 'application/json',
+              },
+              body: jsonEncode({
+                'model': 'deepseek-flash',
+                'thinking': {'type': 'disabled'},
+                'stream': false,
+                'max_tokens': 1600,
+                'messages': messages,
+              }),
+            )
+            .timeout(const Duration(seconds: 45));
+      } on Exception {
+        throw const ScreenshotCaptureException('连接 DeepSeek 失败，请检查网络后重试');
+      }
+
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        throw const ScreenshotCaptureException('DeepSeek API Key 无效或无权限');
+      }
+      if (response.statusCode == 429) {
+        throw const ScreenshotCaptureException('请求过于频繁，请稍后重试');
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw ScreenshotCaptureException('AI 识别请求失败（${response.statusCode}）');
+      }
+      try {
+        body =
+            jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      } catch (_) {
+        throw const ScreenshotCaptureException('AI 识别结果解析失败，请重试');
+      }
     }
 
-    if (response.statusCode == 401 || response.statusCode == 403) {
-      throw const ScreenshotCaptureException('DeepSeek API Key 无效或无权限');
-    }
-    if (response.statusCode == 429) {
-      throw const ScreenshotCaptureException('请求过于频繁，请稍后重试');
-    }
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw ScreenshotCaptureException('AI 识别请求失败（${response.statusCode}）');
-    }
-
     try {
-      final body =
-          jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
       await const AiUsageStore().recordFromResponseBody(body);
       final choices = body['choices'] as List;
       final content =

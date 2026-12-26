@@ -51,7 +51,9 @@ class LauncherIconSwitcher {
   ];
 
   static bool get isSupported =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
 
   static LauncherIconOption optionFor(int index) =>
       options.firstWhere((o) => o.index == index, orElse: () => options.first);

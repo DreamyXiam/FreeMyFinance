@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'ai_settings.dart';
 import 'auto_capture.dart';
 import 'be_ui.dart';
+import 'cloud_sync.dart';
 import 'ledger.dart';
 import 'screenshot_capture.dart';
 
@@ -16,6 +17,7 @@ class AutoCapturePage extends StatefulWidget {
   final Ledger ledger;
   final AutoCaptureBridge? bridge;
   final CaptureRuleStore? ruleStore;
+  final CloudSyncController? cloudSync;
   final String? initialEditCaptureId;
   final String? initialImagePath;
 
@@ -24,6 +26,7 @@ class AutoCapturePage extends StatefulWidget {
     required this.ledger,
     this.bridge,
     this.ruleStore,
+    this.cloudSync,
     this.initialEditCaptureId,
     this.initialImagePath,
   });
@@ -110,7 +113,7 @@ class _AutoCapturePageState extends State<AutoCapturePage>
       _flipOcrSupported = flipSupported;
       _flipOcrEnabled = flipEnabled;
       _flipOcrPaymentAppsOnly = flipPaymentOnly;
-      _engine = storedEngine;
+      _engine = !_bridge.isSupported ? ScreenshotEngine.ai : storedEngine;
       _rules = rules;
       _debugLogs = logs;
       _pending = [
@@ -197,18 +200,23 @@ class _AutoCapturePageState extends State<AutoCapturePage>
       late List<ParsedPayment> parsed;
       final engineLabel = _engine == ScreenshotEngine.ai ? 'AI' : '本地 OCR';
       if (_engine == ScreenshotEngine.ai) {
-        final key = await const AiKeyStore().read();
+        final key = (await const AiKeyStore().read())?.trim() ?? '';
+        final canUseSharedAi =
+            key.isEmpty && widget.cloudSync?.isAccountLoggedIn == true;
         if (!mounted) return;
-        if (key == null || key.trim().isEmpty) {
+        if (key.isEmpty && !canUseSharedAi) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: const Text('请先在 AI 分析设置中填写 DeepSeek API Key'),
+              content: const Text('请先填写 DeepSeek API Key，或登录云账号使用免费共享 AI 额度'),
               action: SnackBarAction(
                 label: '去设置',
                 onPressed: () => Navigator.push(
                   context,
                   MaterialPageRoute<void>(
-                    builder: (_) => AiSettingsPage(ledger: widget.ledger),
+                    builder: (_) => AiSettingsPage(
+                      ledger: widget.ledger,
+                      cloudSync: widget.cloudSync,
+                    ),
                   ),
                 ),
               ),
@@ -222,6 +230,9 @@ class _AutoCapturePageState extends State<AutoCapturePage>
           parsed = await ai.recognizeBytes(
             bytes,
             apiKey: key,
+            sharedChat: canUseSharedAi
+                ? widget.cloudSync!.callSharedAiChat
+                : null,
             expenseCategories: widget.ledger.categoriesFor(false),
             incomeCategories: widget.ledger.categoriesFor(true),
           );

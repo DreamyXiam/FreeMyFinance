@@ -841,7 +841,7 @@ class AutoCaptureBridge {
     void Function(NotificationAction action)? onAction,
     void Function(String imagePath)? onSharedImage,
   }) {
-    if (!isSupported) return;
+    if (!isSharedImageSupported) return;
     if (onAction == null && onSharedImage == null) {
       channel.setMethodCallHandler(null);
       return;
@@ -866,7 +866,7 @@ class AutoCaptureBridge {
   }
 
   Future<String?> consumeSharedImage() async {
-    if (!isSupported) return null;
+    if (!isSharedImageSupported) return null;
     try {
       final path = await channel.invokeMethod<String>('consumeSharedImage');
       return (path == null || path.trim().isEmpty) ? null : path.trim();
@@ -901,6 +901,11 @@ class AutoCaptureBridge {
 
   bool get isSupported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  bool get isSharedImageSupported =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
 
   Future<bool> isPermissionGranted() async {
     if (!isSupported) return false;

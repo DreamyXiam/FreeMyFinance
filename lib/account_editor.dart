@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
@@ -271,7 +272,7 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
       try {
         final icon = await matchInstalledAccountIcon(
           value,
-          const AndroidAppIconSource(),
+          defaultAppIconSource(),
         );
         if (mounted &&
             serial == _iconMatchSerial &&
@@ -281,7 +282,7 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
           setState(() => _iconPng = icon);
         }
       } catch (_) {
-        // Installed application icons are optional on non-Android devices.
+        // Automatic app icon lookup is best-effort.
       }
     });
   }
@@ -642,7 +643,11 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
                     size: 48,
                   ),
                   title: const Text('账户图标'),
-                  subtitle: const Text('本机应用图标、本地图片或账户名首字'),
+                  subtitle: Text(
+                    !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+                        ? '本机应用图标、本地图片或账户名首字'
+                        : 'App Store 应用图标、本地图片或账户名首字',
+                  ),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () async {
                     final selected = await showAccountIconPicker(

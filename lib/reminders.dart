@@ -33,9 +33,15 @@ tz.Location resolveTimeZoneLocation(String identifier, {DateTime? now}) {
 
 class ReminderService {
   final _plugin = FlutterLocalNotificationsPlugin();
+
+  static bool get isSupported =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
+
   Future<void> _init() async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
-      throw UnsupportedError('目前仅支持安卓');
+    if (!isSupported) {
+      throw UnsupportedError('目前仅支持 Android 与 iOS');
     }
     tzdata.initializeTimeZones();
     final info = await FlutterTimezone.getLocalTimezone();
@@ -43,18 +49,42 @@ class ReminderService {
     await _plugin.initialize(
       settings: const InitializationSettings(
         android: AndroidInitializationSettings('ic_notification'),
+        iOS: DarwinInitializationSettings(
+          requestAlertPermission: false,
+          requestBadgePermission: false,
+          requestSoundPermission: false,
+        ),
       ),
     );
   }
 
+  Future<bool> _requestPermission() async {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      final android = _plugin
+          .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >();
+      final granted = await android?.requestNotificationsPermission();
+      return granted != false;
+    }
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      final ios = _plugin
+          .resolvePlatformSpecificImplementation<
+            IOSFlutterLocalNotificationsPlugin
+          >();
+      final granted = await ios?.requestPermissions(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+      return granted != false;
+    }
+    return false;
+  }
+
   Future<bool> enable(int minuteOfDay) async {
     await _init();
-    final android = _plugin
-        .resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin
-        >();
-    final granted = await android?.requestNotificationsPermission();
-    if (granted == false) return false;
+    if (!await _requestPermission()) return false;
     await _plugin.zonedSchedule(
       id: _reminderId,
       title: 'FreeMyFinance',
@@ -70,6 +100,11 @@ class ReminderService {
           channelDescription: '每天提醒记录收支',
           importance: Importance.defaultImportance,
           priority: Priority.defaultPriority,
+        ),
+        iOS: DarwinNotificationDetails(
+          presentAlert: true,
+          presentBadge: true,
+          presentSound: true,
         ),
       ),
       androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
@@ -92,15 +127,10 @@ class ReminderService {
     required String title,
     required String body,
   }) async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    if (!isSupported) return;
     try {
       await _init();
-      final android = _plugin
-          .resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin
-          >();
-      final granted = await android?.requestNotificationsPermission();
-      if (granted == false) return;
+      if (!await _requestPermission()) return;
       await _plugin.show(
         id: _monthlyAiNotificationId,
         title: title,
@@ -113,6 +143,11 @@ class ReminderService {
             importance: Importance.defaultImportance,
             priority: Priority.defaultPriority,
             styleInformation: BigTextStyleInformation(''),
+          ),
+          iOS: DarwinNotificationDetails(
+            presentAlert: true,
+            presentBadge: true,
+            presentSound: true,
           ),
         ),
       );
