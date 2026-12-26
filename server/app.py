@@ -33,6 +33,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from frpc_supervisor import FrpcSupervisor
@@ -857,6 +858,7 @@ class LedgerPushRequest(BaseModel):
     entry_count: int = Field(default=0, ge=0, le=1000000)
     bookkeeping_days: int = Field(default=0, ge=0, le=100000)
     device_name: str = Field(default="", max_length=64)
+    base_revision: int | None = Field(default=None, ge=0)
 
 
 class AdminTestEmailRequest(BaseModel):
@@ -1429,7 +1431,36 @@ def _get_shared_ai_config(*, include_key: bool = False) -> dict[str, Any]:
     return cfg
 
 
-def _get_user_ai_quota(user_id: int, user_override_limit: int | None) -> dict[str, Any]:
+IOS_DEFAULT_AI_MONTHLY_LIMIT = max(
+    0,
+    int(os.environ.get("FMF_IOS_AI_MONTHLY_LIMIT", "350") or "350"),
+)
+
+
+def _is_ios_client(x_client_platform: str | None) -> bool:
+    val = (x_client_platform or "").strip().lower()
+    return val in ("ios", "iphone", "ipad", "ipados")
+
+
+def _resolve_ai_monthly_limit(
+    user_override_limit: int | None,
+    default_monthly_limit: int,
+    *,
+    is_ios: bool = False,
+) -> int:
+    if user_override_limit is not None:
+        return max(0, int(user_override_limit))
+    if is_ios:
+        return max(int(default_monthly_limit), IOS_DEFAULT_AI_MONTHLY_LIMIT)
+    return int(default_monthly_limit)
+
+
+def _get_user_ai_quota(
+    user_id: int,
+    user_override_limit: int | None,
+    *,
+    is_ios: bool = False,
+) -> dict[str, Any]:
     cfg = _get_shared_ai_config(include_key=False)
     month = _current_ai_month()
     with get_db() as db:
@@ -1439,10 +1470,10 @@ def _get_user_ai_quota(user_id: int, user_override_limit: int | None) -> dict[st
         ).fetchone()
     used = int(u_row["used_count"]) if u_row else 0
     total_tokens = int(u_row["total_tokens"]) if u_row else 0
-    limit = (
-        max(0, int(user_override_limit))
-        if user_override_limit is not None
-        else int(cfg["default_monthly_limit"])
+    limit = _resolve_ai_monthly_limit(
+        user_override_limit,
+        int(cfg["default_monthly_limit"]),
+        is_ios=is_ios,
     )
     remaining = max(0, limit - used)
     return {
@@ -1480,19 +1511,27 @@ def _forward_shared_ai_request(
 
 
 @app.get("/api/v1/ai/quota")
-def get_my_ai_quota(user: sqlite3.Row = Depends(get_current_user)) -> dict[str, Any]:
+def get_my_ai_quota(
+    user: sqlite3.Row = Depends(get_current_user),
+    x_client_platform: str | None = Header(default=None),
+) -> dict[str, Any]:
     override = (
         int(user["ai_monthly_limit"])
         if "ai_monthly_limit" in user.keys() and user["ai_monthly_limit"] is not None
         else None
     )
-    return _get_user_ai_quota(int(user["id"]), override)
+    return _get_user_ai_quota(
+        int(user["id"]),
+        override,
+        is_ios=_is_ios_client(x_client_platform),
+    )
 
 
 @app.post("/api/v1/ai/chat")
 def shared_ai_chat(
     req: SharedAiChatRequest,
     user: sqlite3.Row = Depends(get_current_user),
+    x_client_platform: str | None = Header(default=None),
 ) -> dict[str, Any]:
     uid = int(user["id"])
     override = (
@@ -1507,10 +1546,10 @@ def shared_ai_chat(
             detail="管理员暂未启用共享 AI 服务，请填入自己的 DeepSeek API Key 使用",
         )
     month = _current_ai_month()
-    limit = (
-        max(0, int(override))
-        if override is not None
-        else int(cfg["default_monthly_limit"])
+    limit = _resolve_ai_monthly_limit(
+        override,
+        int(cfg["default_monthly_limit"]),
+        is_ios=_is_ios_client(x_client_platform),
     )
     with _ai_quota_lock:
         with get_db() as db:
@@ -1932,7 +1971,17 @@ def push_ledger(
             "SELECT COALESCE(MAX(revision), 0) AS max_rev FROM ledger_snapshots WHERE user_id = ?",
             (uid,),
         ).fetchone()
-        next_rev = int(cur["max_rev"]) + 1
+        max_rev = int(cur["max_rev"])
+        if req.base_revision is not None and max_rev > 0 and req.base_revision < max_rev:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": f"云端已有更新版本（v{max_rev}），请先同步合并",
+                    "code": "revision_conflict",
+                    "latest_revision": max_rev,
+                },
+            )
+        next_rev = max_rev + 1
         db.execute(
             """
             INSERT INTO ledger_snapshots(

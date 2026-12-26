@@ -429,25 +429,31 @@ class MyPage extends StatelessWidget {
                         const SizedBox(width: 8),
                         if (connected && !isDemoMode)
                           IconButton.filledTonal(
-                            tooltip: '立即同步到云端',
+                            tooltip: '立即双向同步',
                             onPressed: sync.syncing
                                 ? null
                                 : () async {
                                     try {
-                                      final uploaded = await sync.pushLedger(
+                                      final outcome = await sync.syncNow(
                                         ledger,
                                       );
                                       if (context.mounted) {
+                                        final msg = switch (outcome) {
+                                          CloudSyncOutcome.pulled =>
+                                            '已拉取其他设备的最新账本',
+                                          CloudSyncOutcome.pushed =>
+                                            '已上传最新账本至云端',
+                                          CloudSyncOutcome.merged =>
+                                            '已自动合并多设备改动并同步至云端',
+                                          CloudSyncOutcome.upToDate =>
+                                            '多设备账本已是最新，无需同步',
+                                          CloudSyncOutcome.skipped =>
+                                            '当前暂无需同步',
+                                        };
                                         ScaffoldMessenger.of(
                                           context,
                                         ).showSnackBar(
-                                          SnackBar(
-                                            content: Text(
-                                              uploaded
-                                                  ? '已同步最新账本至云端'
-                                                  : '云端已是最新数据，无需重复上传',
-                                            ),
-                                          ),
+                                          SnackBar(content: Text(msg)),
                                         );
                                       }
                                     } catch (e) {

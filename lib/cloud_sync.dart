@@ -28,6 +28,296 @@ const _legacyDefaultCloudSyncServerUrls = {
 
 enum CloudSyncMode { none, account, webdav }
 
+enum CloudSyncOutcome { upToDate, pulled, pushed, merged, skipped }
+
+String _canonicalJson(Object? value) {
+  if (value is Map) {
+    final keys = value.keys.map((k) => k.toString()).toList()..sort();
+    return jsonEncode({
+      for (final k in keys) k: value[k],
+    });
+  }
+  return jsonEncode(value);
+}
+
+bool _jsonEqual(Object? a, Object? b) => _canonicalJson(a) == _canonicalJson(b);
+
+List<Map<String, dynamic>> _mergeEntityListById({
+  required List<Map<String, dynamic>> localList,
+  required List<Map<String, dynamic>> remoteList,
+  required List<Map<String, dynamic>> baseList,
+  Map<String, dynamic> Function(
+    Map<String, dynamic> local,
+    Map<String, dynamic> remote,
+  )?
+  onBothEdited,
+}) {
+  final localById = <String, Map<String, dynamic>>{};
+  final remoteById = <String, Map<String, dynamic>>{};
+  final baseById = <String, Map<String, dynamic>>{};
+  final order = <String>[];
+
+  for (final item in remoteList) {
+    final id = (item['id'] as String? ?? '').trim();
+    if (id.isEmpty) continue;
+    remoteById[id] = item;
+    if (!order.contains(id)) order.add(id);
+  }
+  for (final item in localList) {
+    final id = (item['id'] as String? ?? '').trim();
+    if (id.isEmpty) continue;
+    localById[id] = item;
+    if (!order.contains(id)) order.add(id);
+  }
+  for (final item in baseList) {
+    final id = (item['id'] as String? ?? '').trim();
+    if (id.isEmpty) continue;
+    baseById[id] = item;
+  }
+
+  final merged = <Map<String, dynamic>>[];
+  for (final id in order) {
+    final local = localById[id];
+    final remote = remoteById[id];
+    final base = baseById[id];
+
+    if (local != null && remote != null) {
+      if (_jsonEqual(local, remote)) {
+        merged.add(Map<String, dynamic>.from(local));
+      } else if (base != null) {
+        final localChanged = !_jsonEqual(local, base);
+        final remoteChanged = !_jsonEqual(remote, base);
+        if (!localChanged && remoteChanged) {
+          merged.add(Map<String, dynamic>.from(remote));
+        } else if (localChanged && !remoteChanged) {
+          merged.add(Map<String, dynamic>.from(local));
+        } else {
+          merged.add(
+            onBothEdited != null
+                ? onBothEdited(local, remote)
+                : Map<String, dynamic>.from(local),
+          );
+        }
+      } else {
+        merged.add(
+          onBothEdited != null
+              ? onBothEdited(local, remote)
+              : Map<String, dynamic>.from(local),
+        );
+      }
+    } else if (local != null) {
+      // Only present locally: keep if newly added, or if edited locally after remote deleted it.
+      if (base == null || !_jsonEqual(local, base)) {
+        merged.add(Map<String, dynamic>.from(local));
+      }
+    } else if (remote != null) {
+      // Only present remotely: keep if newly added, or if edited remotely after local deleted it.
+      if (base == null || !_jsonEqual(remote, base)) {
+        merged.add(Map<String, dynamic>.from(remote));
+      }
+    }
+  }
+  return merged;
+}
+
+List<String> _mergeStringList3Way({
+  required List<String> local,
+  required List<String> remote,
+  required List<String> base,
+}) {
+  final localSet = local.toSet();
+  final remoteSet = remote.toSet();
+  final baseSet = base.toSet();
+  final out = <String>[];
+  void addUnique(String v) {
+    if (v.isNotEmpty && !out.contains(v)) out.add(v);
+  }
+
+  for (final v in remote) {
+    if (localSet.contains(v) || !baseSet.contains(v)) {
+      addUnique(v);
+    }
+  }
+  for (final v in local) {
+    if (remoteSet.contains(v) || !baseSet.contains(v)) {
+      addUnique(v);
+    }
+  }
+  return out;
+}
+
+/// Performs a 3-way merge of two FreeMyFinance ledger backup JSON payloads using an
+/// optional common ancestor (`baseJson`). Preserves concurrent additions from both
+/// devices, respects single-side deletions when `baseJson` is known, and guarantees
+/// all referenced accounts remain intact.
+String mergeLedgerBackups({
+  required String localJson,
+  required String remoteJson,
+  String? baseJson,
+}) {
+  final local = jsonDecode(localJson);
+  final remote = jsonDecode(remoteJson);
+  if (local is! Map<String, dynamic> || remote is! Map<String, dynamic>) {
+    return remoteJson;
+  }
+  Map<String, dynamic>? base;
+  if (baseJson != null && baseJson.trim().isNotEmpty) {
+    try {
+      final decodedBase = jsonDecode(baseJson);
+      if (decodedBase is Map<String, dynamic>) base = decodedBase;
+    } catch (_) {}
+  }
+
+  List<Map<String, dynamic>> mapList(Map<String, dynamic>? src, String key) {
+    final raw = src?[key];
+    if (raw is! List) return const [];
+    return [
+      for (final item in raw)
+        if (item is Map<String, dynamic>) item,
+    ];
+  }
+
+  List<String> strList(Map<String, dynamic>? src, String key) {
+    final raw = src?[key];
+    if (raw is! List) return const [];
+    return [
+      for (final item in raw)
+        if (item is String && item.trim().isNotEmpty) item.trim(),
+    ];
+  }
+
+  final localAccounts = mapList(local, 'accounts');
+  final remoteAccounts = mapList(remote, 'accounts');
+  final baseAccounts = mapList(base, 'accounts');
+
+  final mergedAccounts = _mergeEntityListById(
+    localList: localAccounts,
+    remoteList: remoteAccounts,
+    baseList: baseAccounts,
+    onBothEdited: (l, r) {
+      final out = Map<String, dynamic>.from(l);
+      if ((out['iconPngBase64'] as String? ?? '').isEmpty &&
+          (r['iconPngBase64'] as String? ?? '').isNotEmpty) {
+        out['iconPngBase64'] = r['iconPngBase64'];
+      }
+      if ((out['imageUrl'] as String? ?? '').isEmpty &&
+          (r['imageUrl'] as String? ?? '').isNotEmpty) {
+        out['imageUrl'] = r['imageUrl'];
+      }
+      return out;
+    },
+  );
+
+  final mergedEntries = _mergeEntityListById(
+    localList: mapList(local, 'entries'),
+    remoteList: mapList(remote, 'entries'),
+    baseList: mapList(base, 'entries'),
+  );
+  mergedEntries.sort((a, b) {
+    final da = DateTime.tryParse(a['date'] as String? ?? '') ?? DateTime(1970);
+    final db = DateTime.tryParse(b['date'] as String? ?? '') ?? DateTime(1970);
+    return db.compareTo(da);
+  });
+
+  final mergedRecurring = _mergeEntityListById(
+    localList: mapList(local, 'recurring'),
+    remoteList: mapList(remote, 'recurring'),
+    baseList: mapList(base, 'recurring'),
+  );
+
+  // Guarantee referential integrity: never drop an account still referenced by a kept entry or recurring rule.
+  final accountIds = <String>{
+    for (final a in mergedAccounts) (a['id'] as String? ?? ''),
+  };
+  final fallbackAccounts = <String, Map<String, dynamic>>{
+    for (final a in remoteAccounts)
+      if ((a['id'] as String? ?? '').isNotEmpty) a['id'] as String: a,
+    for (final a in localAccounts)
+      if ((a['id'] as String? ?? '').isNotEmpty) a['id'] as String: a,
+  };
+  for (final item in [...mergedEntries, ...mergedRecurring]) {
+    final aid = (item['accountId'] as String? ?? '').trim();
+    if (aid.isNotEmpty && !accountIds.contains(aid)) {
+      final restored = fallbackAccounts[aid];
+      if (restored != null) {
+        mergedAccounts.add(Map<String, dynamic>.from(restored));
+        accountIds.add(aid);
+      }
+    }
+  }
+
+  final mergedAiHistory = _mergeEntityListById(
+    localList: mapList(local, 'aiHistory'),
+    remoteList: mapList(remote, 'aiHistory'),
+    baseList: const [],
+  );
+  mergedAiHistory.sort((a, b) {
+    final da =
+        DateTime.tryParse(a['createdAt'] as String? ?? '') ?? DateTime(1970);
+    final db =
+        DateTime.tryParse(b['createdAt'] as String? ?? '') ?? DateTime(1970);
+    return db.compareTo(da);
+  });
+
+  dynamic pickScalar(String key) {
+    final lv = local[key];
+    final rv = remote[key];
+    if (_jsonEqual(lv, rv)) return lv;
+    if (base != null) {
+      final bv = base[key];
+      if (_jsonEqual(lv, bv) && !_jsonEqual(rv, bv)) return rv;
+      if (_jsonEqual(rv, bv) && !_jsonEqual(lv, bv)) return lv;
+    }
+    return lv ?? rv;
+  }
+
+  // Pick newer exchange rate bundle by ratesUpdatedAt timestamp.
+  final localRatesAt = DateTime.tryParse(
+    local['ratesUpdatedAt'] as String? ?? '',
+  );
+  final remoteRatesAt = DateTime.tryParse(
+    remote['ratesUpdatedAt'] as String? ?? '',
+  );
+  final useRemoteRates =
+      remoteRatesAt != null &&
+      (localRatesAt == null || remoteRatesAt.isAfter(localRatesAt));
+  final ratesSource = useRemoteRates ? remote : local;
+
+  final mergedExpenseCats = _mergeStringList3Way(
+    local: strList(local, 'expenseCategories'),
+    remote: strList(remote, 'expenseCategories'),
+    base: strList(base, 'expenseCategories'),
+  );
+  final mergedIncomeCats = _mergeStringList3Way(
+    local: strList(local, 'incomeCategories'),
+    remote: strList(remote, 'incomeCategories'),
+    base: strList(base, 'incomeCategories'),
+  );
+
+  final merged = <String, dynamic>{
+    ...remote,
+    ...local,
+    'format': 'FreeMyFinance',
+    'version': math.max(
+      (local['version'] as num?)?.toInt() ?? 13,
+      (remote['version'] as num?)?.toInt() ?? 13,
+    ),
+    'expenseCategories': mergedExpenseCats,
+    'incomeCategories': mergedIncomeCats,
+    'aiPrompt': pickScalar('aiPrompt'),
+    'aiHistory': mergedAiHistory,
+    'manualRates': ratesSource['manualRates'] ?? const <String, dynamic>{},
+    'rateSource': ratesSource['rateSource'] ?? 'manual',
+    'rateProviderTime': ratesSource['rateProviderTime'],
+    'ratesUpdatedAt': ratesSource['ratesUpdatedAt'],
+    'monthlyBudgetCents': pickScalar('monthlyBudgetCents') ?? 0,
+    'recurring': mergedRecurring,
+    'accounts': mergedAccounts,
+    'entries': mergedEntries,
+  };
+  return jsonEncode(merged);
+}
+
 class CloudSnapshotInfo {
   final int revision;
   final int accountCount;
@@ -208,6 +498,7 @@ class CloudSyncController extends ChangeNotifier {
   static const _prefLastSyncedMs = 'cloud_sync_last_ms_v1';
   static const _prefLastRevision = 'cloud_sync_last_rev_v1';
   static const _prefLastUploadedHash = 'cloud_sync_last_hash_v1';
+  static const _prefLastSyncedBackup = 'cloud_sync_last_backup_v1';
   static const _prefWebdavUrl = 'cloud_webdav_url_v1';
   static const _prefWebdavUser = 'cloud_webdav_user_v1';
 
@@ -231,6 +522,8 @@ class CloudSyncController extends ChangeNotifier {
   DateTime? lastSyncedAt;
   int lastRevision = 0;
   String _lastUploadedHash = '';
+  String _lastSyncedBackup = '';
+  DateTime? _lastAutoResumeSyncAt;
   String? lastError;
   SharedAiQuota? lastSharedAiQuota;
   VoidCallback? onSettingsRestored;
@@ -260,6 +553,7 @@ class CloudSyncController extends ChangeNotifier {
       if (json) 'Content-Type': 'application/json',
       if (auth) 'Authorization': 'Bearer $_jwtToken',
       'X-App-Version': appVersion,
+      'X-Client-Platform': defaultTargetPlatform.name,
     };
   }
 
@@ -417,6 +711,7 @@ class CloudSyncController extends ChangeNotifier {
       autoSync = prefs.getBool(_prefAutoSync) ?? true;
       lastRevision = prefs.getInt(_prefLastRevision) ?? 0;
       _lastUploadedHash = prefs.getString(_prefLastUploadedHash) ?? '';
+      _lastSyncedBackup = prefs.getString(_prefLastSyncedBackup) ?? '';
       final ms = prefs.getInt(_prefLastSyncedMs);
       lastSyncedAt = ms == null
           ? null
@@ -818,12 +1113,18 @@ class CloudSyncController extends ChangeNotifier {
     _webdavEncKey = null;
     needsInitialResolution = false;
     lastError = null;
+    lastRevision = 0;
     _lastUploadedHash = '';
+    _lastSyncedBackup = '';
+    _lastAutoResumeSyncAt = null;
     await _vault.delete(_secJwtToken);
     await _vault.delete(_secWebdavPass);
     await _vault.delete(_secWebdavEncKey);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefMode, 'none');
+    await prefs.remove(_prefLastRevision);
+    await prefs.remove(_prefLastUploadedHash);
+    await prefs.remove(_prefLastSyncedBackup);
     notifyListeners();
   }
 
@@ -1022,12 +1323,111 @@ class CloudSyncController extends ChangeNotifier {
         .join();
   }
 
-  /// Returns `true` if a new snapshot was uploaded, or `false` if skipped because
-  /// the content SHA-256 hash matches the latest uploaded snapshot.
-  Future<bool> pushLedger(Ledger ledger, {bool silent = false}) async {
-    if (ledger.isDemo || !isConnected) return false;
-    if (syncing) return false;
+  Future<({
+    String ledgerPayload,
+    String rulesPayload,
+    String settingsPayload,
+    int? revision,
+    Map<String, dynamic>? user,
+  })>
+  _downloadRemoteSnapshot({int? revision}) async {
+    if (mode == CloudSyncMode.account) {
+      final query = revision == null ? '' : '?revision=$revision';
+      final resp = await _client
+          .get(
+            Uri.parse('$serverUrl/api/v1/sync/ledger$query'),
+            headers: _apiHeaders(auth: true),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (resp.statusCode != 200) {
+        throw CloudSyncException(_extractError(resp, '拉取云端账本失败'));
+      }
+      final data =
+          jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+      return (
+        ledgerPayload: data['payload'] as String? ?? '',
+        rulesPayload: data['rules_json'] as String? ?? '',
+        settingsPayload: data['settings_json'] as String? ?? '',
+        revision: (data['revision'] as num?)?.toInt(),
+        user: data['user'] is Map<String, dynamic>
+            ? data['user'] as Map<String, dynamic>
+            : null,
+      );
+    }
 
+    final auth = base64Encode(utf8.encode('$webdavUser:$_webdavPass'));
+    final resp = await _client
+        .get(
+          Uri.parse('$webdavUrl/FreeMyFinance_sync.json'),
+          headers: {'Authorization': 'Basic $auth'},
+        )
+        .timeout(const Duration(seconds: 20));
+    if (resp.statusCode != 200) {
+      throw CloudSyncException('云端暂无备份文件（HTTP ${resp.statusCode}）');
+    }
+    var rawText = utf8.decode(resp.bodyBytes);
+    final probe = jsonDecode(rawText);
+    if (probe is Map && probe['format'] == 'FreeMyFinanceEncrypted') {
+      if (_webdavEncKey == null || _webdavEncKey!.isEmpty) {
+        throw const CloudSyncException('云端文件已加密，请在 WebDAV 设置中填写加密密码');
+      }
+      rawText = await decryptBackup(rawText, _webdavEncKey!);
+    }
+    final envelope = jsonDecode(rawText);
+    if (envelope is Map && envelope['format'] == 'FreeMyFinanceWebDavSync') {
+      return (
+        ledgerPayload: envelope['ledger'] as String? ?? '',
+        rulesPayload: envelope['rules'] as String? ?? '',
+        settingsPayload: envelope['settings'] as String? ?? '',
+        revision: null,
+        user: null,
+      );
+    }
+    return (
+      ledgerPayload: rawText,
+      rulesPayload: '',
+      settingsPayload: '',
+      revision: null,
+      user: null,
+    );
+  }
+
+  Future<void> _mergeRulesPayload(String rulesPayload) async {
+    if (rulesPayload.isEmpty) return;
+    try {
+      final list = jsonDecode(rulesPayload) as List<dynamic>;
+      final store = CaptureRuleStore();
+      for (final item in list) {
+        if (item is Map<String, dynamic>) {
+          final rule = LearnedCaptureRule.fromJson(item);
+          if ((rule.merchant.isNotEmpty || rule.keywordList.isNotEmpty) &&
+              rule.category.isNotEmpty) {
+            await store.saveRule(rule);
+          }
+        }
+      }
+    } catch (_) {
+      // Ignore optional rules sync errors.
+    }
+  }
+
+  Future<void> _persistSyncCheckpoint({
+    required String backupJson,
+    required String contentHash,
+  }) async {
+    needsInitialResolution = false;
+    lastSyncedAt = DateTime.now();
+    _lastUploadedHash = contentHash;
+    _lastSyncedBackup = backupJson;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_prefLastSyncedMs, lastSyncedAt!.millisecondsSinceEpoch);
+    await prefs.setInt(_prefLastRevision, lastRevision);
+    await prefs.setString(_prefLastUploadedHash, contentHash);
+    await prefs.setString(_prefLastSyncedBackup, backupJson);
+  }
+
+  Future<({String backupJson, String rulesJson, String settingsJson, String contentHash, int daysCount})>
+  _collectLocalSyncBundle(Ledger ledger) async {
     final backupJson = ledger.exportBackup(forCloudSync: true);
     final rulesMap = await CaptureRuleStore().loadAll();
     final rulesJson = jsonEncode(
@@ -1040,9 +1440,360 @@ class CloudSyncController extends ChangeNotifier {
       rulesJson: rulesJson,
       settingsJson: settingsJson,
     );
+    return (
+      backupJson: backupJson,
+      rulesJson: rulesJson,
+      settingsJson: settingsJson,
+      contentHash: contentHash,
+      daysCount: daysCount,
+    );
+  }
+
+  Future<void> _applyRemoteAndSaveCheckpoint(
+    Ledger ledger, {
+    required String ledgerPayload,
+    required String rulesPayload,
+    required String settingsPayload,
+    int? remoteRevision,
+    Map<String, dynamic>? remoteUser,
+  }) async {
+    if (remoteUser != null) {
+      await _adoptRemoteUserFields(remoteUser);
+    }
+    if (remoteRevision != null && remoteRevision > 0) {
+      lastRevision = remoteRevision;
+    }
+    _suppressNextAutoPush = true;
+    try {
+      await ledger.restoreBackup(ledgerPayload, preserveLocalCardRefs: true);
+    } catch (_) {
+      _suppressNextAutoPush = false;
+      rethrow;
+    }
+    effectiveBookkeepingDays(ledger);
+    await _applyRestoredSettings(settingsPayload);
+    await _mergeRulesPayload(rulesPayload);
+
+    final bundle = await _collectLocalSyncBundle(ledger);
+    await _persistSyncCheckpoint(
+      backupJson: bundle.backupJson,
+      contentHash: bundle.contentHash,
+    );
+  }
+
+  /// Uploads a bundle. Returns `true` on success, or `false` if HTTP 409 revision conflict occurred.
+  Future<bool> _uploadBundle({
+    required Ledger ledger,
+    required String backupJson,
+    required String rulesJson,
+    required String settingsJson,
+    required int daysCount,
+    int? baseRevision,
+  }) async {
+    if (mode == CloudSyncMode.account) {
+      final body = <String, dynamic>{
+        'payload': backupJson,
+        'rules_json': rulesJson,
+        'settings_json': settingsJson,
+        'account_count': ledger.accounts.length,
+        'entry_count': ledger.entries.length,
+        'bookkeeping_days': daysCount,
+        'device_name': defaultTargetPlatform.name,
+        'base_revision': ?baseRevision,
+      };
+      final resp = await _client
+          .put(
+            Uri.parse('$serverUrl/api/v1/sync/ledger'),
+            headers: _apiHeaders(json: true, auth: true),
+            body: jsonEncode(body),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (resp.statusCode == 409) {
+        return false;
+      }
+      if (resp.statusCode != 200) {
+        throw CloudSyncException(_extractError(resp, '云端上传失败'));
+      }
+      final data =
+          jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+      lastRevision = (data['revision'] as num?)?.toInt() ?? lastRevision;
+      return true;
+    }
+
+    if (mode == CloudSyncMode.webdav) {
+      var bodyToPut = jsonEncode({
+        'format': 'FreeMyFinanceWebDavSync',
+        'updatedAt': DateTime.now().toIso8601String(),
+        'bookkeepingDays': daysCount,
+        'ledger': backupJson,
+        'rules': rulesJson,
+        'settings': settingsJson,
+      });
+      if (_webdavEncKey != null && _webdavEncKey!.isNotEmpty) {
+        bodyToPut = await encryptBackup(bodyToPut, _webdavEncKey!);
+      }
+      final auth = base64Encode(utf8.encode('$webdavUser:$_webdavPass'));
+      final resp = await _client
+          .put(
+            Uri.parse('$webdavUrl/FreeMyFinance_sync.json'),
+            headers: {
+              'Authorization': 'Basic $auth',
+              'Content-Type': 'application/json; charset=utf-8',
+            },
+            body: utf8.encode(bodyToPut),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw CloudSyncException('WebDAV 上传失败（HTTP ${resp.statusCode}）');
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /// Pulls remote latest snapshot, 3-way merges with local ledger, applies locally, and uploads.
+  Future<void> _mergeWithRemoteAndPush(Ledger ledger) async {
+    final localBackup = ledger.exportBackup(forCloudSync: true);
+    final remote = await _downloadRemoteSnapshot();
+    if (remote.user != null) {
+      await _adoptRemoteUserFields(remote.user);
+    }
+    final remoteRev = remote.revision ?? lastRevision;
+
+    final mergedPayload = mergeLedgerBackups(
+      localJson: localBackup,
+      remoteJson: remote.ledgerPayload,
+      baseJson: _lastSyncedBackup.isNotEmpty ? _lastSyncedBackup : null,
+    );
+
+    _suppressNextAutoPush = true;
+    try {
+      await ledger.restoreBackup(mergedPayload, preserveLocalCardRefs: true);
+    } catch (_) {
+      _suppressNextAutoPush = false;
+      rethrow;
+    }
+    effectiveBookkeepingDays(ledger);
+    await _applyRestoredSettings(remote.settingsPayload);
+    await _mergeRulesPayload(remote.rulesPayload);
+
+    final mergedBundle = await _collectLocalSyncBundle(ledger);
+    final uploaded = await _uploadBundle(
+      ledger: ledger,
+      backupJson: mergedBundle.backupJson,
+      rulesJson: mergedBundle.rulesJson,
+      settingsJson: mergedBundle.settingsJson,
+      daysCount: mergedBundle.daysCount,
+      baseRevision: mode == CloudSyncMode.account ? remoteRev : null,
+    );
+    if (!uploaded) {
+      // One more retry without throwing if another device pushed in the same instant.
+      final latestRemote = await _downloadRemoteSnapshot();
+      final retryMerged = mergeLedgerBackups(
+        localJson: mergedBundle.backupJson,
+        remoteJson: latestRemote.ledgerPayload,
+        baseJson: remote.ledgerPayload,
+      );
+      _suppressNextAutoPush = true;
+      try {
+        await ledger.restoreBackup(retryMerged, preserveLocalCardRefs: true);
+      } catch (_) {
+        _suppressNextAutoPush = false;
+        rethrow;
+      }
+      final retryBundle = await _collectLocalSyncBundle(ledger);
+      final ok = await _uploadBundle(
+        ledger: ledger,
+        backupJson: retryBundle.backupJson,
+        rulesJson: retryBundle.rulesJson,
+        settingsJson: retryBundle.settingsJson,
+        daysCount: retryBundle.daysCount,
+        baseRevision: mode == CloudSyncMode.account
+            ? (latestRemote.revision ?? remoteRev)
+            : null,
+      );
+      if (!ok) {
+        throw const CloudSyncException('多设备同时写入冲突，请稍后重试同步');
+      }
+      await _persistSyncCheckpoint(
+        backupJson: retryBundle.backupJson,
+        contentHash: retryBundle.contentHash,
+      );
+      return;
+    }
+    await _persistSyncCheckpoint(
+      backupJson: mergedBundle.backupJson,
+      contentHash: mergedBundle.contentHash,
+    );
+  }
+
+  /// Smart bidirectional sync for multi-device usage:
+  /// - Pulls automatically when another device pushed a newer revision and local has no edits.
+  /// - Performs a 3-way merge when both devices made changes.
+  /// - Pushes when only local has changes, with automatic 409 conflict merge-retry.
+  Future<CloudSyncOutcome> syncNow(
+    Ledger ledger, {
+    bool silent = false,
+  }) async {
+    if (ledger.isDemo || !isConnected || needsInitialResolution) {
+      return CloudSyncOutcome.skipped;
+    }
+    if (syncing) return CloudSyncOutcome.skipped;
+
+    syncing = true;
+    lastError = null;
+    notifyListeners();
+
+    try {
+      final localBundle = await _collectLocalSyncBundle(ledger);
+      final hasLocalChanges =
+          _lastUploadedHash.isEmpty ||
+          localBundle.contentHash != _lastUploadedHash;
+
+      if (mode == CloudSyncMode.account) {
+        final meta = await fetchMeta();
+        final remoteAhead = meta.hasData && meta.latestRevision > lastRevision;
+
+        if (remoteAhead) {
+          if (!hasLocalChanges && _lastUploadedHash.isNotEmpty) {
+            final remote = await _downloadRemoteSnapshot();
+            await _applyRemoteAndSaveCheckpoint(
+              ledger,
+              ledgerPayload: remote.ledgerPayload,
+              rulesPayload: remote.rulesPayload,
+              settingsPayload: remote.settingsPayload,
+              remoteRevision: remote.revision ?? meta.latestRevision,
+              remoteUser: remote.user,
+            );
+            return CloudSyncOutcome.pulled;
+          }
+          await _mergeWithRemoteAndPush(ledger);
+          return CloudSyncOutcome.merged;
+        }
+
+        if (!hasLocalChanges && meta.hasData) {
+          return CloudSyncOutcome.upToDate;
+        }
+
+        final ok = await _uploadBundle(
+          ledger: ledger,
+          backupJson: localBundle.backupJson,
+          rulesJson: localBundle.rulesJson,
+          settingsJson: localBundle.settingsJson,
+          daysCount: localBundle.daysCount,
+          baseRevision: lastRevision > 0 ? lastRevision : null,
+        );
+        if (!ok) {
+          await _mergeWithRemoteAndPush(ledger);
+          return CloudSyncOutcome.merged;
+        }
+        await _persistSyncCheckpoint(
+          backupJson: localBundle.backupJson,
+          contentHash: localBundle.contentHash,
+        );
+        return CloudSyncOutcome.pushed;
+      }
+
+      if (mode == CloudSyncMode.webdav) {
+        final meta = await fetchMeta();
+        if (meta.hasData) {
+          final remote = await _downloadRemoteSnapshot();
+          final remoteHash = await _computeSyncHash(
+            backupJson: remote.ledgerPayload,
+            rulesJson: remote.rulesPayload,
+            settingsJson: remote.settingsPayload,
+          );
+          if (remoteHash == localBundle.contentHash) {
+            await _persistSyncCheckpoint(
+              backupJson: localBundle.backupJson,
+              contentHash: localBundle.contentHash,
+            );
+            return CloudSyncOutcome.upToDate;
+          }
+          if (!hasLocalChanges && _lastUploadedHash.isNotEmpty) {
+            await _applyRemoteAndSaveCheckpoint(
+              ledger,
+              ledgerPayload: remote.ledgerPayload,
+              rulesPayload: remote.rulesPayload,
+              settingsPayload: remote.settingsPayload,
+            );
+            return CloudSyncOutcome.pulled;
+          }
+          if (remote.ledgerPayload.isNotEmpty &&
+              remote.ledgerPayload != _lastSyncedBackup) {
+            await _mergeWithRemoteAndPush(ledger);
+            return CloudSyncOutcome.merged;
+          }
+        }
+        if (!hasLocalChanges && meta.hasData) {
+          return CloudSyncOutcome.upToDate;
+        }
+        await _uploadBundle(
+          ledger: ledger,
+          backupJson: localBundle.backupJson,
+          rulesJson: localBundle.rulesJson,
+          settingsJson: localBundle.settingsJson,
+          daysCount: localBundle.daysCount,
+        );
+        await _persistSyncCheckpoint(
+          backupJson: localBundle.backupJson,
+          contentHash: localBundle.contentHash,
+        );
+        return CloudSyncOutcome.pushed;
+      }
+
+      return CloudSyncOutcome.skipped;
+    } catch (e) {
+      lastError = friendlyCloudError(e, fallback: '同步失败，请检查网络连接');
+      if (!silent) rethrow;
+      return CloudSyncOutcome.skipped;
+    } finally {
+      syncing = false;
+      notifyListeners();
+    }
+  }
+
+  /// Automatically checks & syncs changes from other devices on startup or foreground resume,
+  /// throttled by a 15-second cooldown unless `force` is true.
+  Future<CloudSyncOutcome> syncOnResume(
+    Ledger ledger, {
+    bool force = false,
+  }) async {
+    if (ledger.isDemo ||
+        !isConnected ||
+        !autoSync ||
+        needsInitialResolution ||
+        syncing) {
+      return CloudSyncOutcome.skipped;
+    }
+    final now = DateTime.now();
+    if (!force &&
+        _lastAutoResumeSyncAt != null &&
+        now.difference(_lastAutoResumeSyncAt!) < const Duration(seconds: 15)) {
+      return CloudSyncOutcome.skipped;
+    }
+    _lastAutoResumeSyncAt = now;
+    return syncNow(ledger, silent: true);
+  }
+
+  /// Returns `true` if a new snapshot was uploaded, or `false` if skipped because
+  /// the content SHA-256 hash matches the latest uploaded snapshot.
+  /// Automatically merges with remote when the server rejects a stale `base_revision` (HTTP 409)
+  /// unless `forceOverwrite` is explicitly true.
+  Future<bool> pushLedger(
+    Ledger ledger, {
+    bool silent = false,
+    bool forceOverwrite = false,
+  }) async {
+    if (ledger.isDemo || !isConnected) return false;
+    if (syncing) return false;
+
+    final bundle = await _collectLocalSyncBundle(ledger);
 
     // Skip upload when content hash matches the latest uploaded snapshot.
-    if (_lastUploadedHash.isNotEmpty && contentHash == _lastUploadedHash) {
+    if (!forceOverwrite &&
+        _lastUploadedHash.isNotEmpty &&
+        bundle.contentHash == _lastUploadedHash) {
       return false;
     }
 
@@ -1051,64 +1802,24 @@ class CloudSyncController extends ChangeNotifier {
     notifyListeners();
 
     try {
-
-      if (mode == CloudSyncMode.account) {
-        final resp = await _client
-            .put(
-              Uri.parse('$serverUrl/api/v1/sync/ledger'),
-              headers: _apiHeaders(json: true, auth: true),
-              body: jsonEncode({
-                'payload': backupJson,
-                'rules_json': rulesJson,
-                'settings_json': settingsJson,
-                'account_count': ledger.accounts.length,
-                'entry_count': ledger.entries.length,
-                'bookkeeping_days': daysCount,
-                'device_name': defaultTargetPlatform.name,
-              }),
-            )
-            .timeout(const Duration(seconds: 20));
-        if (resp.statusCode != 200) {
-          throw CloudSyncException(_extractError(resp, '云端上传失败'));
-        }
-        final data =
-            jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
-        lastRevision = (data['revision'] as num?)?.toInt() ?? lastRevision;
-      } else if (mode == CloudSyncMode.webdav) {
-        var bodyToPut = jsonEncode({
-          'format': 'FreeMyFinanceWebDavSync',
-          'updatedAt': DateTime.now().toIso8601String(),
-          'bookkeepingDays': daysCount,
-          'ledger': backupJson,
-          'rules': rulesJson,
-          'settings': settingsJson,
-        });
-        if (_webdavEncKey != null && _webdavEncKey!.isNotEmpty) {
-          bodyToPut = await encryptBackup(bodyToPut, _webdavEncKey!);
-        }
-        final auth = base64Encode(utf8.encode('$webdavUser:$_webdavPass'));
-        final resp = await _client
-            .put(
-              Uri.parse('$webdavUrl/FreeMyFinance_sync.json'),
-              headers: {
-                'Authorization': 'Basic $auth',
-                'Content-Type': 'application/json; charset=utf-8',
-              },
-              body: utf8.encode(bodyToPut),
-            )
-            .timeout(const Duration(seconds: 20));
-        if (resp.statusCode < 200 || resp.statusCode >= 300) {
-          throw CloudSyncException('WebDAV 上传失败（HTTP ${resp.statusCode}）');
-        }
+      final ok = await _uploadBundle(
+        ledger: ledger,
+        backupJson: bundle.backupJson,
+        rulesJson: bundle.rulesJson,
+        settingsJson: bundle.settingsJson,
+        daysCount: bundle.daysCount,
+        baseRevision: (!forceOverwrite && mode == CloudSyncMode.account && lastRevision > 0)
+            ? lastRevision
+            : null,
+      );
+      if (!ok) {
+        await _mergeWithRemoteAndPush(ledger);
+        return true;
       }
-
-      needsInitialResolution = false;
-      lastSyncedAt = DateTime.now();
-      _lastUploadedHash = contentHash;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt(_prefLastSyncedMs, lastSyncedAt!.millisecondsSinceEpoch);
-      await prefs.setInt(_prefLastRevision, lastRevision);
-      await prefs.setString(_prefLastUploadedHash, contentHash);
+      await _persistSyncCheckpoint(
+        backupJson: bundle.backupJson,
+        contentHash: bundle.contentHash,
+      );
       return true;
     } catch (e) {
       lastError = friendlyCloudError(e, fallback: '同步失败，请检查网络连接');
@@ -1131,98 +1842,15 @@ class CloudSyncController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      String ledgerPayload = '';
-      String rulesPayload = '';
-      String settingsPayload = '';
-
-      if (mode == CloudSyncMode.account) {
-        final query = revision == null ? '' : '?revision=$revision';
-        final resp = await _client
-            .get(
-              Uri.parse('$serverUrl/api/v1/sync/ledger$query'),
-              headers: _apiHeaders(auth: true),
-            )
-            .timeout(const Duration(seconds: 20));
-        if (resp.statusCode != 200) {
-          throw CloudSyncException(_extractError(resp, '拉取云端账本失败'));
-        }
-        final data =
-            jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
-        ledgerPayload = data['payload'] as String? ?? '';
-        rulesPayload = data['rules_json'] as String? ?? '';
-        settingsPayload = data['settings_json'] as String? ?? '';
-        lastRevision = (data['revision'] as num?)?.toInt() ?? lastRevision;
-        if (data['user'] is Map<String, dynamic>) {
-          await _adoptRemoteUserFields(data['user'] as Map<String, dynamic>);
-        }
-      } else if (mode == CloudSyncMode.webdav) {
-        final auth = base64Encode(utf8.encode('$webdavUser:$_webdavPass'));
-        final resp = await _client
-            .get(
-              Uri.parse('$webdavUrl/FreeMyFinance_sync.json'),
-              headers: {'Authorization': 'Basic $auth'},
-            )
-            .timeout(const Duration(seconds: 20));
-        if (resp.statusCode != 200) {
-          throw CloudSyncException('云端暂无备份文件（HTTP ${resp.statusCode}）');
-        }
-        var rawText = utf8.decode(resp.bodyBytes);
-        final probe = jsonDecode(rawText);
-        if (probe is Map && probe['format'] == 'FreeMyFinanceEncrypted') {
-          if (_webdavEncKey == null || _webdavEncKey!.isEmpty) {
-            throw const CloudSyncException('云端文件已加密，请在 WebDAV 设置中填写加密密码');
-          }
-          rawText = await decryptBackup(rawText, _webdavEncKey!);
-        }
-        final envelope = jsonDecode(rawText);
-        if (envelope is Map && envelope['format'] == 'FreeMyFinanceWebDavSync') {
-          ledgerPayload = envelope['ledger'] as String? ?? '';
-          rulesPayload = envelope['rules'] as String? ?? '';
-          settingsPayload = envelope['settings'] as String? ?? '';
-        } else {
-          ledgerPayload = rawText;
-        }
-      }
-
-      _suppressNextAutoPush = true;
-      await ledger.restoreBackup(ledgerPayload, preserveLocalCardRefs: true);
-      effectiveBookkeepingDays(ledger);
-      await _applyRestoredSettings(settingsPayload);
-
-      if (rulesPayload.isNotEmpty) {
-        try {
-          final list = jsonDecode(rulesPayload) as List<dynamic>;
-          final store = CaptureRuleStore();
-          for (final item in list) {
-            if (item is Map<String, dynamic>) {
-              final rule = LearnedCaptureRule.fromJson(item);
-              if ((rule.merchant.isNotEmpty || rule.keywordList.isNotEmpty) &&
-                  rule.category.isNotEmpty) {
-                await store.saveRule(rule);
-              }
-            }
-          }
-        } catch (_) {
-          // Ignore optional rules sync errors.
-        }
-      }
-
-      needsInitialResolution = false;
-      lastSyncedAt = DateTime.now();
-      final restoredRulesMap = await CaptureRuleStore().loadAll();
-      final restoredRulesJson = jsonEncode(
-        restoredRulesMap.values.map((r) => r.toJson()).toList(),
+      final remote = await _downloadRemoteSnapshot(revision: revision);
+      await _applyRemoteAndSaveCheckpoint(
+        ledger,
+        ledgerPayload: remote.ledgerPayload,
+        rulesPayload: remote.rulesPayload,
+        settingsPayload: remote.settingsPayload,
+        remoteRevision: remote.revision,
+        remoteUser: remote.user,
       );
-      final restoredSettingsJson = await _collectSyncableSettings(ledger);
-      _lastUploadedHash = await _computeSyncHash(
-        backupJson: ledger.exportBackup(forCloudSync: true),
-        rulesJson: restoredRulesJson,
-        settingsJson: restoredSettingsJson,
-      );
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt(_prefLastSyncedMs, lastSyncedAt!.millisecondsSinceEpoch);
-      await prefs.setInt(_prefLastRevision, lastRevision);
-      await prefs.setString(_prefLastUploadedHash, _lastUploadedHash);
     } catch (e) {
       _suppressNextAutoPush = false;
       lastError = friendlyCloudError(e, fallback: '云端恢复失败，请检查网络后重试');

@@ -480,4 +480,228 @@ void main() {
       );
     }
   });
+
+  test('mergeLedgerBackups preserves concurrent multi-device additions and respects single-side deletions', () async {
+    SharedPreferences.setMockInitialValues({});
+    final baseLedger = await Ledger.load();
+    await baseLedger.addAccount(
+      Account(id: 'a1', name: '招商银行', openingCents: 10000),
+    );
+    await baseLedger.addEntry(
+      Entry(
+        id: 'e_keep',
+        accountId: 'a1',
+        cents: 1500,
+        income: false,
+        category: '餐饮',
+        note: '早餐',
+        date: DateTime(2026, 12, 20, 8),
+      ),
+    );
+    await baseLedger.addEntry(
+      Entry(
+        id: 'e_delete_on_remote',
+        accountId: 'a1',
+        cents: 800,
+        income: false,
+        category: '交通',
+        note: '地铁',
+        date: DateTime(2026, 12, 20, 9),
+      ),
+    );
+    final baseJson = baseLedger.exportBackup(forCloudSync: true);
+
+    // Device A (local): adds e_local_only
+    await baseLedger.addEntry(
+      Entry(
+        id: 'e_local_only',
+        accountId: 'a1',
+        cents: 3200,
+        income: false,
+        category: '餐饮',
+        note: 'Android 午饭',
+        date: DateTime(2026, 12, 21, 12),
+      ),
+    );
+    final localJson = baseLedger.exportBackup(forCloudSync: true);
+
+    // Device B (remote): deletes e_delete_on_remote, adds e_remote_only and account a2
+    SharedPreferences.setMockInitialValues({});
+    final remoteLedger = await Ledger.load();
+    await remoteLedger.restoreBackup(baseJson);
+    await remoteLedger.deleteEntry('e_delete_on_remote');
+    await remoteLedger.addAccount(
+      Account(id: 'a2', name: '微信', openingCents: 5000),
+    );
+    await remoteLedger.addEntry(
+      Entry(
+        id: 'e_remote_only',
+        accountId: 'a2',
+        cents: 4500,
+        income: false,
+        category: '购物',
+        note: 'iPhone 咖啡',
+        date: DateTime(2026, 12, 21, 15),
+      ),
+    );
+    final remoteJson = remoteLedger.exportBackup(forCloudSync: true);
+
+    final mergedJson = mergeLedgerBackups(
+      localJson: localJson,
+      remoteJson: remoteJson,
+      baseJson: baseJson,
+    );
+
+    SharedPreferences.setMockInitialValues({});
+    final verifyLedger = await Ledger.load();
+    await verifyLedger.restoreBackup(mergedJson);
+
+    expect(verifyLedger.accounts.map((a) => a.id).toSet(), {'a1', 'a2'});
+    expect(
+      verifyLedger.entries.map((e) => e.id).toSet(),
+      {'e_keep', 'e_local_only', 'e_remote_only'},
+    );
+  });
+
+  test('CloudSyncController.syncNow pulls updates and auto-merges on HTTP 409 revision conflict', () async {
+    SharedPreferences.setMockInitialValues({});
+    final ledger = await Ledger.load();
+    await ledger.addAccount(
+      Account(id: 'a1', name: '微信', openingCents: 10000),
+    );
+    await ledger.addEntry(
+      Entry(
+        id: 'e1',
+        accountId: 'a1',
+        cents: 1000,
+        income: false,
+        category: '餐饮',
+        note: '初始账单',
+        date: DateTime(2026, 12, 20),
+      ),
+    );
+
+    var serverRev = 1;
+    var serverPayload = ledger.exportBackup(forCloudSync: true);
+
+    http.Response jsonResp(Map<String, dynamic> data, [int code = 200]) =>
+        http.Response.bytes(
+          utf8.encode(jsonEncode(data)),
+          code,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+
+    final mockClient = MockClient((req) async {
+      if (req.url.path == '/api/v1/auth/login') {
+        return jsonResp({
+          'token': 'jwt-sync-token',
+          'user': {'id': 1, 'email': 'multi@sitmc.club', 'nickname': '多端'},
+        });
+      }
+      if (req.url.path == '/api/v1/sync/meta') {
+        return jsonResp({
+          'has_data': true,
+          'latest_revision': serverRev,
+          'account_count': 1,
+          'entry_count': 1,
+          'bookkeeping_days': 1,
+          'updated_at': 1797078000,
+          'snapshots': const [],
+        });
+      }
+      if (req.url.path == '/api/v1/sync/ledger' && req.method == 'GET') {
+        return jsonResp({
+          'revision': serverRev,
+          'updated_at': 1797078000,
+          'bookkeeping_days': 1,
+          'payload': serverPayload,
+          'rules_json': '[]',
+          'settings_json': '',
+        });
+      }
+      if (req.url.path == '/api/v1/sync/ledger' && req.method == 'PUT') {
+        final body = jsonDecode(req.body) as Map<String, dynamic>;
+        final baseRev = (body['base_revision'] as num?)?.toInt();
+        if (baseRev != null && baseRev < serverRev) {
+          return jsonResp({
+            'detail': '云端已有更新版本',
+            'code': 'revision_conflict',
+            'latest_revision': serverRev,
+          }, 409);
+        }
+        serverRev += 1;
+        serverPayload = body['payload'] as String;
+        return jsonResp({'ok': true, 'revision': serverRev});
+      }
+      return http.Response('not found', 404);
+    });
+
+    final sync = CloudSyncController(client: mockClient, vault: _MemVault());
+    await sync.initialize();
+    await sync.loginWithEmail(
+      emailAddress: 'multi@sitmc.club',
+      password: 'Password123!',
+    );
+    await sync.pullAndRestore(ledger);
+    expect(sync.lastRevision, 1);
+
+    // Simulate another device pushing rev 2 with entry e_other
+    final otherData = jsonDecode(serverPayload) as Map<String, dynamic>;
+    (otherData['entries'] as List).add(
+      Entry(
+        id: 'e_other',
+        accountId: 'a1',
+        cents: 2200,
+        income: false,
+        category: '交通',
+        note: 'iPad 记录',
+        date: DateTime(2026, 12, 22),
+      ).toJson(),
+    );
+    serverPayload = jsonEncode(otherData);
+    serverRev = 2;
+
+    // Local has NO edits -> syncNow should cleanly pull rev 2
+    final pullOutcome = await sync.syncNow(ledger);
+    expect(pullOutcome, CloudSyncOutcome.pulled);
+    expect(sync.lastRevision, 2);
+    expect(ledger.entries.map((e) => e.id).toSet(), {'e1', 'e_other'});
+
+    // Now simulate concurrent edits: remote pushes rev 3 (e_remote_3), local adds e_local_3 while still at rev 2
+    final remote3 = jsonDecode(serverPayload) as Map<String, dynamic>;
+    (remote3['entries'] as List).add(
+      Entry(
+        id: 'e_remote_3',
+        accountId: 'a1',
+        cents: 3300,
+        income: false,
+        category: '餐饮',
+        note: '另一台手机记录',
+        date: DateTime(2026, 12, 23),
+      ).toJson(),
+    );
+    serverPayload = jsonEncode(remote3);
+    serverRev = 3;
+
+    await ledger.addEntry(
+      Entry(
+        id: 'e_local_3',
+        accountId: 'a1',
+        cents: 4400,
+        income: false,
+        category: '购物',
+        note: '本机离线记录',
+        date: DateTime(2026, 12, 23, 18),
+      ),
+    );
+
+    // Pushing with stale base_revision=2 hits 409 -> auto-merges -> uploads rev 4 with BOTH entries!
+    final pushed = await sync.pushLedger(ledger);
+    expect(pushed, isTrue);
+    expect(sync.lastRevision, 4);
+    expect(
+      ledger.entries.map((e) => e.id).toSet(),
+      {'e1', 'e_other', 'e_remote_3', 'e_local_3'},
+    );
+  });
 }

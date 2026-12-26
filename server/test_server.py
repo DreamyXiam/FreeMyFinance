@@ -464,6 +464,64 @@ class SyncServerTest(unittest.TestCase):
         self.assertEqual(r_prof.status_code, 200)
         self.assertEqual(_wait_ver(email, "1.2.3"), "1.2.3")
 
+    def test_04_ios_ai_quota_350_and_revision_conflict(self) -> None:
+        email = "iosquota@sitmc.club"
+        r_code = self.client.post(
+            "/api/v1/auth/send-code",
+            json={"email": email, "purpose": "register"},
+        )
+        self.assertEqual(r_code.status_code, 200)
+        code = r_code.json()["dev_code"]
+        r_reg = self.client.post(
+            "/api/v1/auth/register",
+            json={"email": email, "code": code, "password": "Password123!"},
+        )
+        self.assertEqual(r_reg.status_code, 200)
+        token = r_reg.json()["token"]
+
+        # Android gets default monthly quota (10); iOS gets 350
+        r_android_q = self.client.get(
+            "/api/v1/ai/quota",
+            headers={"Authorization": f"Bearer {token}", "X-Client-Platform": "android"},
+        )
+        self.assertEqual(r_android_q.status_code, 200)
+        self.assertEqual(r_android_q.json()["limit"], 10)
+
+        r_ios_q = self.client.get(
+            "/api/v1/ai/quota",
+            headers={"Authorization": f"Bearer {token}", "X-Client-Platform": "iOS"},
+        )
+        self.assertEqual(r_ios_q.status_code, 200)
+        self.assertEqual(r_ios_q.json()["limit"], 350)
+
+        # Optimistic concurrency control on base_revision
+        payload = json.dumps({"format": "FreeMyFinance", "version": 13, "accounts": [], "entries": []})
+        r1 = self.client.put(
+            "/api/v1/sync/ledger",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"payload": payload, "base_revision": 0},
+        )
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(r1.json()["revision"], 1)
+
+        r2 = self.client.put(
+            "/api/v1/sync/ledger",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"payload": payload, "base_revision": 1},
+        )
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.json()["revision"], 2)
+
+        # Stale base_revision=1 must be rejected with HTTP 409
+        r_conflict = self.client.put(
+            "/api/v1/sync/ledger",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"payload": payload, "base_revision": 1},
+        )
+        self.assertEqual(r_conflict.status_code, 409)
+        self.assertEqual(r_conflict.json()["code"], "revision_conflict")
+        self.assertEqual(r_conflict.json()["latest_revision"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

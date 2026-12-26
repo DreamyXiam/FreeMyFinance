@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
@@ -347,6 +348,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _startupExperienceRan = true;
     await _cloudInitFuture;
     if (!mounted || _isDemoMode) return;
+    unawaited(_cloudSync.syncOnResume(ledger, force: true));
     const store = StartupExperienceStore();
     final hasData = ledger.accounts.isNotEmpty || ledger.entries.isNotEmpty;
     final plan = await store.evaluate(
@@ -605,7 +607,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!mounted) return;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => AutoCapturePage(ledger: ledger),
+        builder: (_) => AutoCapturePage(
+          ledger: ledger,
+          cloudSync: _cloudSync,
+        ),
       ),
     );
   }
@@ -621,8 +626,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) =>
-            AutoCapturePage(ledger: ledger, initialImagePath: path),
+        builder: (_) => AutoCapturePage(
+          ledger: ledger,
+          cloudSync: _cloudSync,
+          initialImagePath: path,
+        ),
       ),
     );
     await _refreshPendingCaptures();
@@ -704,7 +712,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       }
       if (!mounted) return;
       await Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => AutoCapturePage(ledger: ledger)),
+        MaterialPageRoute<void>(
+          builder: (_) => AutoCapturePage(
+            ledger: ledger,
+            cloudSync: _cloudSync,
+          ),
+        ),
       );
       await _refreshPendingCaptures();
       return;
@@ -714,6 +727,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       MaterialPageRoute<void>(
         builder: (_) => AutoCapturePage(
           ledger: ledger,
+          cloudSync: _cloudSync,
           initialEditCaptureId:
               action.action == 'edit' ? action.captureId : null,
         ),
@@ -944,6 +958,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       MaterialPageRoute<void>(
         builder: (_) => AutoCapturePage(
           ledger: ledger,
+          cloudSync: _cloudSync,
           initialEditCaptureId: payment.id,
         ),
       ),
@@ -1025,6 +1040,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         _generateDueBills();
         _refreshPendingCaptures();
         _maybeRunMonthlyAutoAnalysis();
+        unawaited(_cloudSync.syncOnResume(ledger));
       }
     }
   }
@@ -1360,7 +1376,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       Navigator.of(context)
           .push(
             MaterialPageRoute<void>(
-              builder: (_) => AutoCapturePage(ledger: ledger),
+              builder: (_) => AutoCapturePage(
+                ledger: ledger,
+                cloudSync: _cloudSync,
+              ),
             ),
           )
           .then((_) => _refreshPendingCaptures());
@@ -1945,8 +1964,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             onPressed: () => Navigator.of(context)
                                 .push(
                                   MaterialPageRoute<void>(
-                                    builder: (_) =>
-                                        AutoCapturePage(ledger: ledger),
+                                    builder: (_) => AutoCapturePage(
+                                      ledger: ledger,
+                                      cloudSync: _cloudSync,
+                                    ),
                                   ),
                                 )
                                 .then((_) => _refreshPendingCaptures()),

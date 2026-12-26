@@ -312,11 +312,16 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
                 : '$summary\n\n请选择要保留的数据方向：',
           ),
           actions: [
-            if (!localEmpty)
+            if (!localEmpty) ...[
               TextButton(
                 onPressed: () => Navigator.pop(ctx, 'push'),
                 child: const Text('用本机覆盖云端'),
               ),
+              OutlinedButton(
+                onPressed: () => Navigator.pop(ctx, 'merge'),
+                child: const Text('智能合并双端'),
+              ),
+            ],
             FilledButton(
               onPressed: () => Navigator.pop(ctx, 'pull'),
               child: const Text('从云端恢复到本机'),
@@ -327,12 +332,16 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
       if (action == 'pull') {
         await widget.sync.pullAndRestore(widget.ledger);
         _toast('已从云端完整恢复账本数据！');
+      } else if (action == 'merge') {
+        widget.sync.needsInitialResolution = false;
+        await widget.sync.syncNow(widget.ledger);
+        _toast('已自动合并本地与云端账本并同步完成！');
       } else if (action == 'push') {
-        await widget.sync.pushLedger(widget.ledger);
-        _toast('已将当前本地账本上传至云端');
+        await widget.sync.pushLedger(widget.ledger, forceOverwrite: true);
+        _toast('已将当前本地账本上传覆盖云端');
       }
     } else if (!localEmpty) {
-      await widget.sync.pushLedger(widget.ledger);
+      await widget.sync.pushLedger(widget.ledger, forceOverwrite: true);
       _toast('登录成功，已自动将本地账本备份至云端！');
     } else {
       _toast('账号连接成功！之后记账将自动同步到云端');
@@ -860,15 +869,23 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
                             ? null
                             : () async {
                                 try {
-                                  final uploaded = await widget.sync.pushLedger(
+                                  final outcome = await widget.sync.syncNow(
                                     widget.ledger,
                                   );
-                                  if (uploaded) {
-                                    _toast('已上传最新账本到云端');
-                                    await _refreshMeta();
-                                  } else {
-                                    _toast('云端已是最新数据，无需重复上传');
-                                  }
+                                  final msg = switch (outcome) {
+                                    CloudSyncOutcome.pulled =>
+                                      '已拉取其他设备的最新账本',
+                                    CloudSyncOutcome.pushed =>
+                                      '已上传最新账本到云端',
+                                    CloudSyncOutcome.merged =>
+                                      '已自动合并多设备修改并同步到云端',
+                                    CloudSyncOutcome.upToDate =>
+                                      '多设备账本已是最新，无需同步',
+                                    CloudSyncOutcome.skipped =>
+                                      '当前暂无需同步',
+                                  };
+                                  _toast(msg);
+                                  await _refreshMeta();
                                 } catch (e) {
                                   if (mounted) {
                                     setState(() => _serverDisconnected = true);
@@ -876,8 +893,8 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
                                   _toast(friendlyCloudError(e));
                                 }
                               },
-                        icon: const Icon(Icons.cloud_upload_outlined, size: 18),
-                        label: const Text('立即上传'),
+                        icon: const Icon(Icons.sync_rounded, size: 18),
+                        label: const Text('双向同步'),
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -930,10 +947,10 @@ class _CloudAuthPageState extends State<CloudAuthPage> {
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text(
-                  '记账与设置变更自动云同步',
+                  '多设备自动双向同步',
                   style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
                 ),
-                subtitle: const Text('账本、头像或外观偏好变更 3 秒后静默备份'),
+                subtitle: const Text('变更 3 秒后自动上传，启动或切回前台自动拉取合并其他设备改动'),
                 value: widget.sync.autoSync,
                 onChanged: widget.sync.setAutoSync,
               ),
