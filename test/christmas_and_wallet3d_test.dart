@@ -119,7 +119,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.text('Wallet 叠层'), findsOneWidget);
+    await tester.tap(find.text('Wallet 叠层'));
+    await tester.pumpAndSettle();
     expect(find.text('3D 滚轮'), findsOneWidget);
+
     await tester.tap(find.text('3D 滚轮'));
     await tester.pumpAndSettle();
     expect(find.text('扑克扇形'), findsOneWidget);

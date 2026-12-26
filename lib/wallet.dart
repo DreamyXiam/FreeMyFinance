@@ -42,6 +42,7 @@ List<Color> _palette(String kind) => switch (kind) {
 };
 
 enum _DeckStyle {
+  appleWallet('Wallet 叠层', Icons.layers_outlined),
   rolodex('3D 滚轮', Icons.view_carousel_outlined),
   fan('扑克扇形', Icons.style_outlined),
   helix('螺旋画廊', Icons.auto_awesome_motion_rounded);
@@ -72,7 +73,7 @@ class _WalletPageState extends State<WalletPage>
   String _currency = '全部';
   bool _sortByName = false;
   bool _flipped = false;
-  _DeckStyle _deckStyle = _DeckStyle.rolodex;
+  _DeckStyle _deckStyle = _DeckStyle.appleWallet;
   Offset _tilt = Offset.zero;
   Offset _tiltReleaseStart = Offset.zero;
 
@@ -324,6 +325,10 @@ class _WalletPageState extends State<WalletPage>
     final sign = delta.sign;
     final abs = delta.abs();
     return switch (_deckStyle) {
+      _DeckStyle.appleWallet =>
+        delta < 0
+            ? -math.min(abs, 3.0) * 26.0
+            : delta * math.min(step, 58.0),
       _DeckStyle.rolodex => sign * math.pow(abs, 0.84).toDouble() * step,
       _DeckStyle.fan =>
         sign * math.pow(abs, 0.78).toDouble() * (step * 0.74) +
@@ -347,6 +352,11 @@ class _WalletPageState extends State<WalletPage>
     var scale = 1.0;
 
     switch (_deckStyle) {
+      case _DeckStyle.appleWallet:
+        // Pure restrained Apple Wallet stack: zero gimmicky tilt, crisp depth scale.
+        scale = delta < 0
+            ? (1.0 - math.min(abs * 0.045, 0.14))
+            : (1.0 - math.min(abs * 0.026, 0.10));
       case _DeckStyle.rolodex:
         dx = math.sin(clamped * 0.6) * 8.0;
         rotX = -clamped * 0.22;
@@ -367,9 +377,9 @@ class _WalletPageState extends State<WalletPage>
         scale = 1.0 - math.min(abs * 0.058, 0.22);
     }
 
-    // Active front card responds to finger tilt + 3D 180-degree Y flip!
+    // Active front card responds to subtle finger tilt (non-Wallet modes) + 3D Y flip!
     final focusWeight = (1.0 - abs).clamp(0.0, 1.0);
-    if (focusWeight > 0) {
+    if (focusWeight > 0 && _deckStyle != _DeckStyle.appleWallet) {
       rotX += -_tilt.dy * 0.24 * focusWeight;
       rotY += _tilt.dx * 0.28 * focusWeight;
       dx += _tilt.dx * 10.0 * focusWeight;
@@ -552,10 +562,18 @@ class _WalletPageState extends State<WalletPage>
                         );
                         final height = width / 1.586;
                         final step = math.max(62.0, height * .44);
-                        final anchor = math.max(
-                          12.0,
-                          (constraints.maxHeight - height) * .36,
-                        );
+                        final anchor = _deckStyle == _DeckStyle.appleWallet
+                            ? math.max(
+                                18.0,
+                                (constraints.maxHeight - height) * .26,
+                              )
+                            : math.max(
+                                12.0,
+                                (constraints.maxHeight - height) * .36,
+                              );
+                        final ambientColor = _palette(
+                          items[selected].kind,
+                        ).first;
                         final visible = <int>[];
                         for (var i = 0; i < items.length; i++) {
                           final y =
@@ -655,6 +673,24 @@ class _WalletPageState extends State<WalletPage>
                           child: Stack(
                             clipBehavior: Clip.hardEdge,
                             children: [
+                              Positioned.fill(
+                                child: IgnorePointer(
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 420),
+                                    curve: Curves.easeOutCubic,
+                                    decoration: BoxDecoration(
+                                      gradient: RadialGradient(
+                                        center: const Alignment(0, -0.25),
+                                        radius: 0.95,
+                                        colors: [
+                                          ambientColor.withValues(alpha: 0.22),
+                                          ambientColor.withValues(alpha: 0.0),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
                               for (final i in visible)
                                 Positioned(
                                   key: ValueKey('wallet-card-$i'),
@@ -748,7 +784,7 @@ class _WalletPageState extends State<WalletPage>
     final edgeOpacity = abs <= 2.1
         ? 1.0
         : (1.0 - (abs - 2.1) * 0.45).clamp(0.0, 1.0);
-    final sheenStrength = isSelected
+    final sheenStrength = isSelected && _deckStyle != _DeckStyle.appleWallet
         ? (0.14 + _tilt.distance * 0.22 + math.sin(flipAngle).abs() * 0.25)
               .clamp(0.0, 0.48)
         : 0.0;
