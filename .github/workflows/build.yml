@@ -71,7 +71,7 @@ jobs:
           retention-days: 30
 
   build-android:
-    name: Build Android (Unsigned Release APK)
+    name: Build Android (Release APK)
     needs: test
     runs-on: ubuntu-latest
     steps:
@@ -91,12 +91,39 @@ jobs:
 
       - run: flutter pub get
 
+      - name: Configure Android release signing (when Secrets are set)
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > android/release.jks
+            cat <<EOF > android/key.properties
+          storeFile=${GITHUB_WORKSPACE}/android/release.jks
+          storePassword=${STORE_PASS}
+          keyAlias=${KEY_ALIAS}
+          keyPassword=${KEY_PASS}
+          EOF
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Android release signing configured."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Signing secrets not configured; building unsigned release APK."
+          fi
+
       - name: Build Android release APK
         run: flutter build apk --release --target-platform android-arm64 --split-debug-info=build/debug-info
+
+      - name: Remove temporary signing files
+        if: always()
+        run: rm -f android/release.jks android/key.properties
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: FreeMyFinance-android-unsigned-apk
+          name: ${{ steps.signing.outputs.signed == 'true' && 'FreeMyFinance-android-signed-apk' || 'FreeMyFinance-android-unsigned-apk' }}
           path: build/app/outputs/flutter-apk/app-release.apk
           retention-days: 30
