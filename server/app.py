@@ -296,6 +296,19 @@ def _init_db() -> None:
                 updated_at INTEGER NOT NULL DEFAULT 0
             );
 
+            CREATE TABLE IF NOT EXISTS custom_card_artworks (
+                id TEXT PRIMARY KEY,
+                brand TEXT NOT NULL DEFAULT 'UnionPay',
+                country TEXT NOT NULL DEFAULT 'CN',
+                issuer TEXT NOT NULL DEFAULT '',
+                type TEXT NOT NULL DEFAULT 'Debit',
+                level TEXT NOT NULL DEFAULT 'Standard',
+                name TEXT NOT NULL DEFAULT '',
+                image_url TEXT NOT NULL,
+                preview_url TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+
             CREATE TABLE IF NOT EXISTS shared_ai_config (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 enabled INTEGER NOT NULL DEFAULT 0,
@@ -1382,6 +1395,108 @@ def get_public_rates(background_tasks: BackgroundTasks, response: Response) -> d
     if _rates_due_for_refresh(current):
         background_tasks.add_task(_maybe_daily_rates_refresh)
     return get_exchange_rates_dict(include_admin=False)
+
+
+# --- Server-pushed Custom Card Artworks ---
+
+def list_custom_card_artworks() -> list[dict[str, Any]]:
+    with get_db() as db:
+        rows = db.execute(
+            "SELECT * FROM custom_card_artworks ORDER BY created_at DESC, id DESC"
+        ).fetchall()
+    return [
+        {
+            "id": str(r["id"]),
+            "brand": str(r["brand"] or "UnionPay"),
+            "country": str(r["country"] or "CN"),
+            "issuer": str(r["issuer"] or ""),
+            "type": str(r["type"] or "Debit"),
+            "level": str(r["level"] or "Standard"),
+            "name": str(r["name"] or ""),
+            "imageUrl": str(r["image_url"] or ""),
+            "previewUrl": str(r["preview_url"] or r["image_url"] or ""),
+            "createdAt": int(r["created_at"] or 0),
+        }
+        for r in rows
+    ]
+
+
+def add_custom_card_artwork(
+    *,
+    issuer: str,
+    name: str,
+    image_url: str,
+    brand: str = "UnionPay",
+    country: str = "CN",
+    card_type: str = "Debit",
+    level: str = "Standard",
+    preview_url: str = "",
+) -> dict[str, Any]:
+    clean_issuer = issuer.strip()
+    clean_name = name.strip()
+    clean_url = image_url.strip()
+    clean_preview = preview_url.strip() or clean_url
+    if not clean_issuer or not clean_name:
+        raise ValueError("请填写银行/发行方与卡面名称")
+    if not clean_url.startswith("https://"):
+        raise ValueError("卡面图片 URL 必须以 https:// 开头")
+    card_id = f"srv-{hashlib.sha1(clean_url.encode('utf-8')).hexdigest()[:12]}"
+    now = int(time.time())
+    with get_db() as db:
+        db.execute(
+            """
+            INSERT INTO custom_card_artworks (
+                id, brand, country, issuer, type, level, name, image_url, preview_url, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                brand = excluded.brand,
+                country = excluded.country,
+                issuer = excluded.issuer,
+                type = excluded.type,
+                level = excluded.level,
+                name = excluded.name,
+                image_url = excluded.image_url,
+                preview_url = excluded.preview_url,
+                created_at = excluded.created_at
+            """,
+            (
+                card_id,
+                brand.strip() or "UnionPay",
+                (country.strip() or "CN").upper(),
+                clean_issuer,
+                card_type.strip() or "Debit",
+                level.strip() or "Standard",
+                clean_name,
+                clean_url,
+                clean_preview,
+                now,
+            ),
+        )
+    return {
+        "id": card_id,
+        "brand": brand.strip() or "UnionPay",
+        "country": (country.strip() or "CN").upper(),
+        "issuer": clean_issuer,
+        "type": card_type.strip() or "Debit",
+        "level": level.strip() or "Standard",
+        "name": clean_name,
+        "imageUrl": clean_url,
+        "previewUrl": clean_preview,
+        "createdAt": now,
+    }
+
+
+def delete_custom_card_artwork(card_id: str) -> None:
+    with get_db() as db:
+        db.execute("DELETE FROM custom_card_artworks WHERE id = ?", (card_id.strip(),))
+
+
+@app.get("/api/v1/cards")
+def get_public_custom_cards(response: Response) -> dict[str, Any]:
+    """Return server-pushed custom card artworks for clients to merge into CardCatalog."""
+    response.headers["Cache-Control"] = "public, max-age=300"
+    cards = list_custom_card_artworks()
+    return {"ok": True, "cards": cards}
 
 
 # --- Shared AI Quota & Proxy Endpoints (Logged-in Users Only) ---

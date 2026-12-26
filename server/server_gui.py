@@ -330,6 +330,7 @@ class ServerGuiApp(tk.Tk):
             ("overview", "概览与版本发布"),
             ("ai", "共享 AI 额度"),
             ("rates", "每日汇率"),
+            ("cards", "卡面库"),
             ("users", "用户管理"),
             ("logs", "运行日志"),
         ]:
@@ -360,6 +361,7 @@ class ServerGuiApp(tk.Tk):
             "overview": tk.Frame(self.body, bg=BG),
             "ai": tk.Frame(self.body, bg=BG),
             "rates": tk.Frame(self.body, bg=BG),
+            "cards": tk.Frame(self.body, bg=BG),
             "users": tk.Frame(self.body, bg=BG),
             "logs": tk.Frame(self.body, bg=BG),
         }
@@ -367,6 +369,7 @@ class ServerGuiApp(tk.Tk):
         self._build_overview_tab(self.tab_frames["overview"])
         self._build_ai_tab(self.tab_frames["ai"])
         self._build_rates_tab(self.tab_frames["rates"])
+        self._build_cards_tab(self.tab_frames["cards"])
         self._build_users_tab(self.tab_frames["users"])
         self._build_logs_tab(self.tab_frames["logs"])
         self._switch_tab("overview")
@@ -939,6 +942,135 @@ class ServerGuiApp(tk.Tk):
         self._load_shared_ai_fields()
         messagebox.showinfo("已清除", "共享 API Key 已清除。")
 
+    def _build_cards_tab(self, parent: tk.Frame) -> None:
+        form_card = _card(parent, padx=18, pady=16)
+        form_card.pack(fill=tk.X, pady=(0, 12))
+        tk.Label(form_card, text="卡面库推送", font=(FONT_UI, 11, "bold"), bg=CARD, fg=FG).pack(anchor="w")
+        tk.Label(
+            form_card,
+            text="新增后客户端打开「选择卡面」时会自动通过 /api/v1/cards 拉取并置顶显示（无需重新打包 APK/IPA）。",
+            font=(FONT_UI, 8),
+            bg=CARD,
+            fg=MUTED_FG,
+        ).pack(anchor="w", pady=(2, 10))
+
+        grid = tk.Frame(form_card, bg=CARD)
+        grid.pack(fill=tk.X)
+        grid.columnconfigure(1, weight=1)
+        grid.columnconfigure(3, weight=1)
+
+        tk.Label(grid, text="银行/发行方", font=(FONT_UI, 9), bg=CARD, fg=FG).grid(row=0, column=0, pady=4, sticky="w")
+        self.ent_card_issuer = _entry(grid, width=22)
+        self.ent_card_issuer.grid(row=0, column=1, padx=(6, 16), pady=4, ipady=4, sticky="ew")
+
+        tk.Label(grid, text="卡面名称", font=(FONT_UI, 9), bg=CARD, fg=FG).grid(row=0, column=2, pady=4, sticky="w")
+        self.ent_card_name = _entry(grid, width=26)
+        self.ent_card_name.grid(row=0, column=3, padx=(6, 0), pady=4, ipady=4, sticky="ew")
+
+        tk.Label(grid, text="图片 HTTPS URL", font=(FONT_UI, 9), bg=CARD, fg=FG).grid(row=1, column=0, pady=4, sticky="w")
+        self.ent_card_url = _entry(grid, width=40)
+        self.ent_card_url.grid(row=1, column=1, columnspan=3, padx=(6, 0), pady=4, ipady=4, sticky="ew")
+
+        meta_row = tk.Frame(form_card, bg=CARD)
+        meta_row.pack(fill=tk.X, pady=(8, 0))
+        tk.Label(meta_row, text="卡组织", font=(FONT_UI, 9), bg=CARD, fg=FG).pack(side=tk.LEFT)
+        self.cmb_card_brand = ttk.Combobox(meta_row, values=["UnionPay", "VISA", "Mastercard", "AMEX", "JCB", "Other"], width=12, state="readonly")
+        self.cmb_card_brand.set("UnionPay")
+        self.cmb_card_brand.pack(side=tk.LEFT, padx=(6, 14))
+
+        tk.Label(meta_row, text="类型", font=(FONT_UI, 9), bg=CARD, fg=FG).pack(side=tk.LEFT)
+        self.cmb_card_type = ttk.Combobox(meta_row, values=["Debit", "Credit", "Prepaid", "Charge"], width=10, state="readonly")
+        self.cmb_card_type.set("Debit")
+        self.cmb_card_type.pack(side=tk.LEFT, padx=(6, 14))
+
+        tk.Label(meta_row, text="等级", font=(FONT_UI, 9), bg=CARD, fg=FG).pack(side=tk.LEFT)
+        self.ent_card_level = _entry(meta_row, width=12)
+        self.ent_card_level.insert(0, "Standard")
+        self.ent_card_level.pack(side=tk.LEFT, padx=(6, 14), ipady=3)
+
+        tk.Label(meta_row, text="国家", font=(FONT_UI, 9), bg=CARD, fg=FG).pack(side=tk.LEFT)
+        self.ent_card_country = _entry(meta_row, width=6)
+        self.ent_card_country.insert(0, "CN")
+        self.ent_card_country.pack(side=tk.LEFT, padx=(6, 0), ipady=3)
+
+        ShadcnButton(meta_row, "添加并推送卡面", self.add_custom_card, variant="primary", padx=14, pady=5).pack(side=tk.RIGHT)
+
+        list_card = _card(parent, padx=18, pady=14)
+        list_card.pack(fill=tk.BOTH, expand=True)
+        bar = tk.Frame(list_card, bg=CARD)
+        bar.pack(fill=tk.X, pady=(0, 8))
+        tk.Label(bar, text="已推送自定义卡面", font=(FONT_UI, 10, "bold"), bg=CARD, fg=FG).pack(side=tk.LEFT)
+        ShadcnButton(bar, "删除选中", self.delete_selected_custom_card, variant="destructive", padx=10, pady=4).pack(side=tk.RIGHT)
+        ShadcnButton(bar, "刷新", self._refresh_cards_tab, variant="outline", padx=10, pady=4).pack(side=tk.RIGHT, padx=(0, 6))
+
+        wrap = tk.Frame(list_card, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
+        wrap.pack(fill=tk.BOTH, expand=True)
+        cols = ("id", "issuer", "name", "brand", "type", "level", "url")
+        self.cards_tree = ttk.Treeview(wrap, columns=cols, show="headings", style="Shadcn.Treeview", height=8)
+        for key, text, width, anchor in [
+            ("id", "ID", 110, "center"),
+            ("issuer", "银行/发行方", 130, "w"),
+            ("name", "卡面名称", 180, "w"),
+            ("brand", "卡组织", 82, "center"),
+            ("type", "类型", 66, "center"),
+            ("level", "等级", 82, "center"),
+            ("url", "图片 URL", 260, "w"),
+        ]:
+            self.cards_tree.heading(key, text=text)
+            self.cards_tree.column(key, width=width, anchor=anchor)
+        cy = ttk.Scrollbar(wrap, orient="vertical", command=self.cards_tree.yview)
+        cx = ttk.Scrollbar(wrap, orient="horizontal", command=self.cards_tree.xview)
+        self.cards_tree.configure(yscrollcommand=cy.set, xscrollcommand=cx.set)
+        cy.pack(side=tk.RIGHT, fill=tk.Y)
+        cx.pack(side=tk.BOTTOM, fill=tk.X)
+        self.cards_tree.pack(fill=tk.BOTH, expand=True)
+        self._refresh_cards_tab()
+
+    def _refresh_cards_tab(self) -> None:
+        if not hasattr(self, "cards_tree"):
+            return
+        for item in self.cards_tree.get_children():
+            self.cards_tree.delete(item)
+        try:
+            for c in sync_app.list_custom_card_artworks():
+                self.cards_tree.insert(
+                    "",
+                    tk.END,
+                    values=(c["id"], c["issuer"], c["name"], c["brand"], c["type"], c["level"], c["imageUrl"]),
+                )
+        except Exception:
+            pass
+
+    def add_custom_card(self) -> None:
+        try:
+            card = sync_app.add_custom_card_artwork(
+                issuer=self.ent_card_issuer.get(),
+                name=self.ent_card_name.get(),
+                image_url=self.ent_card_url.get(),
+                brand=self.cmb_card_brand.get(),
+                card_type=self.cmb_card_type.get(),
+                level=self.ent_card_level.get().strip() or "Standard",
+                country=self.ent_card_country.get().strip() or "CN",
+            )
+            self.ent_card_name.delete(0, tk.END)
+            self.ent_card_url.delete(0, tk.END)
+            self._refresh_cards_tab()
+            messagebox.showinfo("推送成功", f"卡面「{card['issuer']} · {card['name']}」已加入 /api/v1/cards，客户端打开卡面库即可看到！")
+        except Exception as exc:
+            messagebox.showwarning("添加失败", str(exc))
+
+    def delete_selected_custom_card(self) -> None:
+        sel = self.cards_tree.selection()
+        if not sel:
+            messagebox.showinfo("提示", "请先选中一条自定义卡面。")
+            return
+        vals = self.cards_tree.item(sel[0], "values")
+        cid, name = str(vals[0]), str(vals[2])
+        if not messagebox.askyesno("确认删除", f"确定删除卡面「{name}」吗？"):
+            return
+        sync_app.delete_custom_card_artwork(cid)
+        self._refresh_cards_tab()
+
     def _build_users_tab(self, parent: tk.Frame) -> None:
         card = _card(parent, padx=18, pady=16)
         card.pack(fill=tk.BOTH, expand=True)
@@ -1159,6 +1291,7 @@ class ServerGuiApp(tk.Tk):
         self._refresh_ssl_status()
         self._refresh_webdav_status()
         self._refresh_rates_tab()
+        self._refresh_cards_tab()
 
     # --- App Update Publisher ---
 

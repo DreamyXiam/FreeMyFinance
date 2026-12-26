@@ -10,7 +10,7 @@ class CardCatalogPage extends StatefulWidget {
 }
 
 class _CardCatalogPageState extends State<CardCatalogPage> {
-  late final Future<CardCatalog> _catalog = CardCatalog.load();
+  late final Future<CardCatalog> _catalog = CardCatalog.loadWithRemote();
   final filters = <CardField, String>{};
   String query = '';
   Future<void> _choose(CardCatalog catalog, CardField field) async {
