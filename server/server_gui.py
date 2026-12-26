@@ -21,7 +21,7 @@ import time
 import tkinter as tk
 import urllib.request
 from pathlib import Path
-from tkinter import messagebox, scrolledtext, ttk
+from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 BASE_DIR = Path(__file__).resolve().parent
 if str(BASE_DIR) not in sys.path:
@@ -999,8 +999,10 @@ class ServerGuiApp(tk.Tk):
         list_card.pack(fill=tk.BOTH, expand=True)
         bar = tk.Frame(list_card, bg=CARD)
         bar.pack(fill=tk.X, pady=(0, 8))
-        tk.Label(bar, text="已推送自定义卡面", font=(FONT_UI, 10, "bold"), bg=CARD, fg=FG).pack(side=tk.LEFT)
+        self.lbl_cards_summary = tk.Label(bar, text="已推送自定义卡面", font=(FONT_UI, 10, "bold"), bg=CARD, fg=FG)
+        self.lbl_cards_summary.pack(side=tk.LEFT)
         ShadcnButton(bar, "删除选中", self.delete_selected_custom_card, variant="destructive", padx=10, pady=4).pack(side=tk.RIGHT)
+        ShadcnButton(bar, "批量导入 JSON/CSV", self.import_custom_cards_file, variant="secondary", padx=10, pady=4).pack(side=tk.RIGHT, padx=(0, 6))
         ShadcnButton(bar, "刷新", self._refresh_cards_tab, variant="outline", padx=10, pady=4).pack(side=tk.RIGHT, padx=(0, 6))
 
         wrap = tk.Frame(list_card, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
@@ -1032,7 +1034,13 @@ class ServerGuiApp(tk.Tk):
         for item in self.cards_tree.get_children():
             self.cards_tree.delete(item)
         try:
-            for c in sync_app.list_custom_card_artworks():
+            custom = sync_app.list_custom_card_artworks()
+            base_count = len(sync_app._load_base_card_catalog())
+            if hasattr(self, "lbl_cards_summary"):
+                self.lbl_cards_summary.config(
+                    text=f"自定义推送 {len(custom)} 张 · 基线库 {base_count} 张（共 {len(custom) + base_count} 张）"
+                )
+            for c in custom:
                 self.cards_tree.insert(
                     "",
                     tk.END,
@@ -1040,6 +1048,53 @@ class ServerGuiApp(tk.Tk):
                 )
         except Exception:
             pass
+
+    def import_custom_cards_file(self) -> None:
+        path = filedialog.askopenfilename(
+            title="选择卡面 JSON 或 CSV 文件",
+            filetypes=[("JSON/CSV 文件", "*.json *.csv"), ("所有文件", "*.*")],
+        )
+        if not path:
+            return
+        added = 0
+        skipped = 0
+        try:
+            p = Path(path)
+            raw_text = p.read_text(encoding="utf-8-sig")
+            items: list[dict] = []
+            if p.suffix.lower() == ".csv":
+                import csv
+                import io
+                reader = csv.DictReader(io.StringIO(raw_text))
+                items = [dict(row) for row in reader]
+            else:
+                data = json.loads(raw_text)
+                if isinstance(data, dict) and isinstance(data.get("cards"), list):
+                    items = [x for x in data["cards"] if isinstance(x, dict)]
+                elif isinstance(data, list):
+                    items = [x for x in data if isinstance(x, dict)]
+            for item in items:
+                issuer = str(item.get("issuer") or item.get("bank") or "").strip()
+                name = str(item.get("name") or "").strip()
+                url = str(item.get("imageUrl") or item.get("image_url") or item.get("url") or "").strip()
+                if not issuer or not name or not url.startswith("https://"):
+                    skipped += 1
+                    continue
+                sync_app.add_custom_card_artwork(
+                    issuer=issuer,
+                    name=name,
+                    image_url=url,
+                    brand=str(item.get("brand") or "UnionPay"),
+                    card_type=str(item.get("type") or "Debit"),
+                    level=str(item.get("level") or "Standard"),
+                    country=str(item.get("country") or "CN"),
+                    preview_url=str(item.get("previewUrl") or item.get("preview_url") or url),
+                )
+                added += 1
+            self._refresh_cards_tab()
+            messagebox.showinfo("批量导入完成", f"成功导入/更新 {added} 张卡面，跳过无效记录 {skipped} 条。")
+        except Exception as exc:
+            messagebox.showerror("导入失败", str(exc))
 
     def add_custom_card(self) -> None:
         try:
@@ -1347,8 +1402,8 @@ class ServerGuiApp(tk.Tk):
             return
         download_url = self.ent_upd_url.get().strip()
         if download_url:
-            if not (download_url.startswith("https://") or download_url.startswith("http://")):
-                messagebox.showwarning("下载地址无效", "APK 下载地址需以 https:// 开头（建议放 Cloudreve 网盘）。")
+            if not download_url.startswith("https://"):
+                messagebox.showwarning("下载地址无效", "Android 客户端强制要求 HTTPS 下载链接，请输入以 https:// 开头的 .apk 直链。")
                 return
             if not download_url.lower().split("?")[0].endswith(".apk"):
                 messagebox.showwarning("下载地址无效", "下载地址需指向 .apk 文件直链。")

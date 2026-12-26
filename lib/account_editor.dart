@@ -407,11 +407,9 @@ class _AccountEditorPageState extends State<AccountEditorPage> {
     final a = widget.account;
     if (a == null || a.cardRef.isEmpty) return;
     try {
-      final ok =
-          await (widget.authenticate?.call() ??
-              LocalAuthentication().authenticate(
-                localizedReason: '验证身份后查看已保存的卡号',
-              ));
+      final ok = await _verifyBiometric(
+        reason: '验证指纹或面容后查看已保存的完整卡号',
+      );
       if (!ok || !mounted) return;
       final value = await _cardStore.read(a.cardRef);
       if (!mounted) return;

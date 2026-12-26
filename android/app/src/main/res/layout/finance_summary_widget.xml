@@ -111,6 +111,18 @@
             android:textSize="11sp" />
     </LinearLayout>
 
+    <!-- Bottom budget progress bar -->
+    <ProgressBar
+        android:id="@+id/widget_budget_progress"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="4dp"
+        android:layout_marginTop="6dp"
+        android:max="100"
+        android:progress="58"
+        android:progressBackgroundTint="@color/widget_pill_bg"
+        android:progressTint="@color/widget_accent" />
+
     <!-- Bottom spacer -->
     <TextView
         android:layout_width="match_parent"

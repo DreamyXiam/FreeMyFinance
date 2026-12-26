@@ -34,6 +34,7 @@ class FinanceSummaryWidgetProvider : AppWidgetProvider() {
                 .putString("todayLabel", data["todayLabel"] as? String ?: "今日")
                 .putString("budgetText", data["budgetText"] as? String ?: "未设月预算")
                 .putBoolean("budgetOverrun", data["budgetOverrun"] as? Boolean ?: false)
+                .putInt("budgetProgress", (data["budgetProgress"] as? Number)?.toInt() ?: 0)
                 .putString("monthLabel", data["monthLabel"] as? String ?: "本月")
                 .putInt("bookkeepingDays", (data["bookkeepingDays"] as? Number)?.toInt() ?: 0)
                 .putInt("entryCount", (data["entryCount"] as? Number)?.toInt() ?: 0)
@@ -70,6 +71,7 @@ class FinanceSummaryWidgetProvider : AppWidgetProvider() {
             val expenseText = prefs.getString("monthExpenseText", "-¥0.00") ?: "-¥0.00"
             val budgetText = prefs.getString("budgetText", "未设月预算") ?: "未设月预算"
             val budgetOverrun = prefs.getBoolean("budgetOverrun", false)
+            val budgetProgress = prefs.getInt("budgetProgress", 0).coerceIn(0, 100)
             val monthLabel = prefs.getString("monthLabel", "本月") ?: "本月"
             val days = prefs.getInt("bookkeepingDays", 0)
             val updatedAt = prefs.getString("updatedAtText", "") ?: ""
@@ -80,6 +82,7 @@ class FinanceSummaryWidgetProvider : AppWidgetProvider() {
             views.setTextViewText(R.id.widget_income, incomeText)
             views.setTextViewText(R.id.widget_expense, expenseText)
             views.setTextViewText(R.id.widget_budget, budgetText)
+            views.setProgressBar(R.id.widget_budget_progress, 100, budgetProgress, false)
             views.setTextColor(
                 R.id.widget_budget,
                 context.getColor(if (budgetOverrun) R.color.widget_expense else R.color.widget_muted)

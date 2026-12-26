@@ -100,10 +100,11 @@ class LearnedCaptureRule {
       : keywordList.join(' / ');
 
   String get storageKey {
+    final dir = income ? 'inc' : 'exp';
     final m = CaptureRuleStore.normalizeMerchantKey(merchant);
-    if (m.isNotEmpty) return m;
+    if (m.isNotEmpty) return '$dir:$m';
     final kws = keywordList.map((e) => e.toLowerCase()).toList()..sort();
-    return kws.isNotEmpty ? 'kw:${kws.join('|')}' : '';
+    return kws.isNotEmpty ? '$dir:kw:${kws.join('|')}' : '';
   }
 
   Map<String, dynamic> toJson() => {
@@ -581,7 +582,22 @@ class CaptureRuleStore {
     return s.replaceAll(RegExp(r'[\s\-_·]+'), '');
   }
 
-  static bool isDuplicateInLedger(ParsedPayment payment, Ledger ledger) {
+  static const strictDuplicatePrefKey = 'auto_capture_strict_dedupe_v1';
+
+  static Future<bool> isStrictDuplicateEnabled() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(strictDuplicatePrefKey) ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static bool isDuplicateInLedger(
+    ParsedPayment payment,
+    Ledger ledger, {
+    bool strict = true,
+  }) {
     final targetKey = normalizeMerchantKey(payment.merchant);
     for (final e in ledger.entries) {
       if (e.transferId.isNotEmpty) continue;
@@ -603,7 +619,9 @@ class CaptureRuleStore {
       final closeTime =
           e.date.difference(payment.capturedAt).abs() <=
           const Duration(minutes: 2);
-      if (sameMerchant || closeTime) return true;
+      if (strict ? (sameMerchant || closeTime) : (sameMerchant && closeTime)) {
+        return true;
+      }
     }
     return false;
   }

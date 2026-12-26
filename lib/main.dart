@@ -605,14 +605,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   void _openQuickScanPage() {
     if (!mounted) return;
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => AutoCapturePage(
-          ledger: ledger,
-          cloudSync: _cloudSync,
-        ),
-      ),
-    );
+    if (_isDemoMode) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('演示模式下已禁用识图与规则修改，请先退出演示模式')),
+      );
+      return;
+    }
+    Navigator.of(context)
+        .push(
+          MaterialPageRoute<void>(
+            builder: (_) => AutoCapturePage(
+              ledger: ledger,
+              cloudSync: _cloudSync,
+            ),
+          ),
+        )
+        .then((_) => _refreshPendingCaptures());
   }
 
   Future<void> _consumeSharedImage() async {
@@ -1373,6 +1381,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         MaterialPageRoute<void>(builder: (_) => CategoriesPage(ledger: ledger)),
       );
     } else if (value == 'auto-capture') {
+      if (_isDemoMode) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('演示模式下已禁用自动记账规则编辑，请先退出演示模式')),
+        );
+        return;
+      }
       Navigator.of(context)
           .push(
             MaterialPageRoute<void>(

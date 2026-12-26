@@ -12,6 +12,7 @@ class HomeWidgetSnapshot {
   final String todayLabel;
   final String budgetText;
   final bool budgetOverrun;
+  final int budgetProgress;
   final String monthLabel;
   final int bookkeepingDays;
   final int entryCount;
@@ -27,6 +28,7 @@ class HomeWidgetSnapshot {
     required this.todayLabel,
     required this.budgetText,
     required this.budgetOverrun,
+    required this.budgetProgress,
     required this.monthLabel,
     required this.bookkeepingDays,
     required this.entryCount,
@@ -104,6 +106,9 @@ class HomeWidgetSnapshot {
     }
     final budgetCents = ledger.monthlyBudgetCents;
     final budgetOverrun = budgetCents > 0 && expenseCents > budgetCents;
+    final budgetProgress = budgetCents <= 0
+        ? 0
+        : ((expenseCents * 100) ~/ budgetCents).clamp(0, 100);
 
     final String budgetText;
     if (budgetCents <= 0) {
@@ -142,6 +147,7 @@ class HomeWidgetSnapshot {
       todayLabel: '${current.month}月${current.day}日',
       budgetText: budgetText,
       budgetOverrun: budgetOverrun,
+      budgetProgress: budgetProgress,
       monthLabel: '${current.month}月',
       bookkeepingDays: dayKeys.length,
       entryCount: ledger.entries.where((e) => !e.pending).length,
@@ -159,6 +165,7 @@ class HomeWidgetSnapshot {
     'todayLabel': todayLabel,
     'budgetText': budgetText,
     'budgetOverrun': budgetOverrun,
+    'budgetProgress': budgetProgress,
     'monthLabel': monthLabel,
     'bookkeepingDays': bookkeepingDays,
     'entryCount': entryCount,

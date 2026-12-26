@@ -64,6 +64,17 @@
         android:layout_weight="1"
         android:text="" />
 
+    <ProgressBar
+        android:id="@+id/budget_widget_progress"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="4dp"
+        android:layout_marginBottom="6dp"
+        android:max="100"
+        android:progress="58"
+        android:progressBackgroundTint="@color/widget_pill_bg"
+        android:progressTint="@color/widget_accent" />
+
     <TextView
         android:id="@+id/budget_widget_budget"
         android:layout_width="match_parent"

@@ -14,6 +14,7 @@ struct FinanceWidgetEntry: TimelineEntry {
     let todayLabel: String
     let budgetText: String
     let budgetOverrun: Bool
+    let budgetProgress: Double
     let monthLabel: String
     let bookkeepingDays: Int
     let updatedAtText: String
@@ -28,6 +29,7 @@ struct FinanceWidgetEntry: TimelineEntry {
         todayLabel: "12月25日",
         budgetText: "预算剩 ¥1,659.50",
         budgetOverrun: false,
+        budgetProgress: 0.58,
         monthLabel: "12月",
         bookkeepingDays: 18,
         updatedAtText: "刚刚更新"
@@ -43,6 +45,7 @@ struct FinanceWidgetEntry: TimelineEntry {
         let todayLabel = defaults.string(forKey: "fmw_todayLabel") ?? "今日"
         let budget = defaults.string(forKey: "fmw_budgetText") ?? "未设月预算"
         let overrun = defaults.bool(forKey: "fmw_budgetOverrun")
+        let progress = Double(defaults.integer(forKey: "fmw_budgetProgress")) / 100.0
         let monthLabel = defaults.string(forKey: "fmw_monthLabel") ?? "本月"
         let days = defaults.integer(forKey: "fmw_bookkeepingDays")
         let updatedAt = defaults.string(forKey: "fmw_updatedAtText") ?? ""
@@ -56,6 +59,7 @@ struct FinanceWidgetEntry: TimelineEntry {
             todayLabel: todayLabel,
             budgetText: budget,
             budgetOverrun: overrun,
+            budgetProgress: min(max(progress, 0.0), 1.0),
             monthLabel: monthLabel,
             bookkeepingDays: days,
             updatedAtText: updatedAt
@@ -173,6 +177,8 @@ struct FinanceWidgetEntryView: View {
                     .foregroundColor(entry.budgetOverrun ? .red : .secondary)
                     .lineLimit(1)
             }
+            ProgressView(value: min(max(entry.budgetProgress, 0.0), 1.0))
+                .tint(entry.budgetOverrun ? .red : brandAccent)
             Spacer(minLength: 2)
             HStack(spacing: 8) {
                 Text(entry.bookkeepingDays > 0 ? "已记 \(entry.bookkeepingDays) 天 · \(entry.updatedAtText)" : entry.updatedAtText)
@@ -278,6 +284,8 @@ struct BudgetMiniWidgetView: View {
                 .foregroundColor(.green)
                 .lineLimit(1)
             Spacer(minLength: 2)
+            ProgressView(value: min(max(entry.budgetProgress, 0.0), 1.0))
+                .tint(entry.budgetOverrun ? .red : brandAccent)
             Text(entry.budgetText)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundColor(entry.budgetOverrun ? .red : .secondary)

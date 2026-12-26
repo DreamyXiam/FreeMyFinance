@@ -137,6 +137,7 @@ import WidgetKit
     defaults.set(payload["todayLabel"] as? String ?? "今日", forKey: "fmw_todayLabel")
     defaults.set(payload["budgetText"] as? String ?? "未设月预算", forKey: "fmw_budgetText")
     defaults.set(payload["budgetOverrun"] as? Bool ?? false, forKey: "fmw_budgetOverrun")
+    defaults.set((payload["budgetProgress"] as? NSNumber)?.intValue ?? 0, forKey: "fmw_budgetProgress")
     defaults.set(payload["monthLabel"] as? String ?? "本月", forKey: "fmw_monthLabel")
     defaults.set((payload["bookkeepingDays"] as? NSNumber)?.intValue ?? 0, forKey: "fmw_bookkeepingDays")
     defaults.set((payload["entryCount"] as? NSNumber)?.intValue ?? 0, forKey: "fmw_entryCount")
