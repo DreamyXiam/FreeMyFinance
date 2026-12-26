@@ -1123,7 +1123,6 @@ class WalletCard extends StatelessWidget {
                     ),
                     const Spacer(),
                     if (account.lastFour.isNotEmpty ||
-                        account.expiry.isNotEmpty ||
                         (account.showNoteOnCard && account.note.isNotEmpty))
                       Padding(
                         padding: const EdgeInsets.only(bottom: 6),
@@ -1147,17 +1146,6 @@ class WalletCard extends StatelessWidget {
                               ),
                               const SizedBox(width: 12),
                             ],
-                            if (account.expiry.isNotEmpty) ...[
-                              Text(
-                                '有效期 ${account.expiry}',
-                                style: const TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                            ],
                             if (account.showNoteOnCard &&
                                 account.note.isNotEmpty)
                               Expanded(
@@ -1165,8 +1153,7 @@ class WalletCard extends StatelessWidget {
                                   account.note,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  textAlign: (account.lastFour.isEmpty &&
-                                          account.expiry.isEmpty)
+                                  textAlign: account.lastFour.isEmpty
                                       ? TextAlign.start
                                       : TextAlign.end,
                                   style: const TextStyle(
