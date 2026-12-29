@@ -2,7 +2,7 @@
 
 **FreeMyFinance** 是一款面向 Android 与 iOS 的**本地优先（Local-First）**个人记账与多币种资产管理应用。默认纯本机离线使用，同时支持**可选自建云同步**（邮箱验证码账号 / WebDAV 网盘），让你在换机、重装与多设备之间无缝衔接，所有敏感凭据（完整卡号、CVV 安全码、API Key）始终隔离在本机安全区。
 
-- **当前版本**：`v1.2.0`（`versionCode 11`，Android 真机 `arm64-v8a` 精简安装包约 **`16.7 MB`**）
+- **当前版本**：`v1.2.1`（`versionCode 12`，Android 真机 `arm64-v8a` 精简安装包约 **`16.75 MB`**）
 - **下载渠道**：[GitHub Releases 最新版](https://github.com/DreamyXiam/FreeMyFinance/releases/latest) ｜ 国内备用直链见 [update_sources.md](update_sources.md)
 - **默认云同步节点**：`https://8.133.211.34:4434`（兼容旧版 `HTTP :4433`）
 
@@ -19,6 +19,12 @@
 | 分类占比与 AI 诊断 | Wallet 叠层卡包 | 3D 卡背详情 |
 | :---: | :---: | :---: |
 | <img src="docs/screenshots/stats_categories.png" width="240" alt="分类占比与 AI 诊断" /> | <img src="docs/screenshots/wallet.png" width="240" alt="Wallet 叠层卡包" /> | <img src="docs/screenshots/wallet_back.png" width="240" alt="3D 卡背详情" /> |
+
+---
+
+## 🆕 v1.2.1 更新亮点
+
+- **连接稳定性热修复**：服务端 HTTP/HTTPS `uvicorn` `timeout_keep_alive` 由默认 `5s` 提升至 `65s`；客户端云同步与更新检查遇到旧连接断开、TLS 握手异常或超时时，自动销毁旧连接并新建 `http.Client` 重试一次，显著降低首次连不上、重试才连上的概率。
 
 ---
 
