@@ -3,29 +3,29 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:free_my_finance/be_ui.dart';
-import 'package:free_my_finance/christmas_easter_egg.dart';
+import 'package:free_my_finance/new_year_easter_egg.dart';
 import 'package:free_my_finance/ledger.dart';
 import 'package:free_my_finance/main.dart';
 import 'package:free_my_finance/wallet.dart';
 
 void main() {
-  test('isChristmas2026 triggers strictly on 2026-12-25', () {
-    expect(isChristmas2026(DateTime(2026, 12, 25, 0, 0)), isTrue);
-    expect(isChristmas2026(DateTime(2026, 12, 25, 23, 59)), isTrue);
-    expect(isChristmas2026(DateTime(2026, 12, 24, 23, 59)), isFalse);
-    expect(isChristmas2026(DateTime(2026, 12, 26, 0, 1)), isFalse);
-    expect(isChristmas2026(DateTime(2025, 12, 25)), isFalse);
-    expect(isChristmas2026(DateTime(2027, 12, 25)), isFalse);
+  test('isNewYear2027 triggers strictly on 2027-01-01', () {
+    expect(isNewYear2027(DateTime(2027, 1, 1, 0, 0)), isTrue);
+    expect(isNewYear2027(DateTime(2027, 1, 1, 23, 59)), isTrue);
+    expect(isNewYear2027(DateTime(2026, 12, 31, 23, 59)), isFalse);
+    expect(isNewYear2027(DateTime(2027, 1, 2, 0, 1)), isFalse);
+    expect(isNewYear2027(DateTime(2026, 1, 1)), isFalse);
+    expect(isNewYear2027(DateTime(2028, 1, 1)), isFalse);
   });
 
-  testWidgets('Christmas 2026 auto-triggers only on 2026-12-25 and unwraps fortune', (
+  testWidgets('New Year 2027 auto-triggers only on 2027-01-01 and opens packet', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({
       'last_seen_app_version_v1': '99.0.0',
       'has_seen_initial_auth_v1': true,
       'onboarding_never_show_v1': true,
-      'christmas_2026_auto_shown_v1': true,
+      'new_year_2027_auto_shown_v1': true,
     });
     final ledger = await Ledger.load();
     late BuildContext hostContext;
@@ -42,31 +42,29 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Reset flag so we can deterministically test the 2026-12-25 trigger below
+    // Reset flag so we can deterministically test the 2027-01-01 trigger below
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('christmas_2026_auto_shown_v1');
+    await prefs.remove('new_year_2027_auto_shown_v1');
 
-    // No visible test buttons or menu entries on normal days
-    expect(find.byTooltip('2026 圣诞彩蛋测试'), findsNothing);
-    await maybeAutoTriggerChristmas2026(
+    await maybeAutoTriggerNewYear2027(
       hostContext,
-      now: DateTime(2026, 12, 11, 10, 0),
+      now: DateTime(2026, 12, 29, 10, 0),
     );
     await tester.pump();
-    expect(find.text('Merry Christmas!'), findsNothing);
+    expect(find.text('Happy New Year 2027!'), findsNothing);
 
-    // Auto-triggers on 2026-12-25
-    maybeAutoTriggerChristmas2026(
+    // Auto-triggers on 2027-01-01
+    maybeAutoTriggerNewYear2027(
       hostContext,
-      now: DateTime(2026, 12, 25, 9, 0),
+      now: DateTime(2027, 1, 1, 9, 0),
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
 
-    expect(find.text('Merry Christmas!'), findsOneWidget);
-    expect(find.text('拆开 2026 圣诞礼盒'), findsOneWidget);
+    expect(find.text('Happy New Year 2027!'), findsOneWidget);
+    expect(find.text('拆开 2027 元旦福袋'), findsOneWidget);
 
-    await tester.tap(find.text('拆开 2026 圣诞礼盒'));
+    await tester.tap(find.text('拆开 2027 元旦福袋'));
     await tester.pump(const Duration(milliseconds: 500));
 
     expect(find.text('再抽一签'), findsOneWidget);
@@ -78,15 +76,15 @@ void main() {
     await tester.tap(find.text('收下祝福'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('Merry Christmas!'), findsNothing);
+    expect(find.text('Happy New Year 2027!'), findsNothing);
 
     // Does not repeatedly auto-trigger again on the same day
-    await maybeAutoTriggerChristmas2026(
+    await maybeAutoTriggerNewYear2027(
       hostContext,
-      now: DateTime(2026, 12, 25, 20, 0),
+      now: DateTime(2027, 1, 1, 20, 0),
     );
     await tester.pump();
-    expect(find.text('Merry Christmas!'), findsNothing);
+    expect(find.text('Happy New Year 2027!'), findsNothing);
   });
 
   testWidgets('WalletPage supports 3D deck styles, 3D card flip, and shuffle', (

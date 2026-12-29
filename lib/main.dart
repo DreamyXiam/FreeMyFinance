@@ -35,7 +35,7 @@ import 'update_settings_page.dart';
 import 'auto_capture.dart';
 import 'auto_capture_page.dart';
 import 'category_visuals.dart';
-import 'christmas_easter_egg.dart';
+import 'new_year_easter_egg.dart';
 import 'cloud_auth_page.dart';
 import 'cloud_sync.dart';
 import 'demo_mode.dart';
@@ -339,7 +339,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _setupHomeWidget();
       _syncHomeWidget();
       _runStartupExperience();
-      maybeAutoTriggerChristmas2026(context);
+      maybeAutoTriggerNewYear2027(context);
     });
   }
 
@@ -1058,7 +1058,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      maybeAutoTriggerChristmas2026(context);
+      maybeAutoTriggerNewYear2027(context);
       if (!_isDemoMode) {
         _generateDueBills();
         _refreshPendingCaptures();

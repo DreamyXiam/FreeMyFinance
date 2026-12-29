@@ -5,36 +5,36 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-const String _kChristmas2026AutoShownKey = 'christmas_2026_auto_shown_v1';
+const String _kNewYear2027AutoShownKey = 'new_year_2027_auto_shown_v1';
 
-/// Returns true strictly on December 25, 2026 (local time).
-bool isChristmas2026(DateTime date) =>
-    date.year == 2026 && date.month == 12 && date.day == 25;
+/// Returns true strictly on January 1, 2027 (local time).
+bool isNewYear2027(DateTime date) =>
+    date.year == 2027 && date.month == 1 && date.day == 1;
 
-/// Checks whether today is 2026-12-25 and auto-triggers the Easter egg once.
-Future<void> maybeAutoTriggerChristmas2026(
+/// Checks whether today is 2027-01-01 and auto-triggers the Easter egg once.
+Future<void> maybeAutoTriggerNewYear2027(
   BuildContext context, {
   DateTime? now,
 }) async {
   final current = now ?? DateTime.now();
-  if (!isChristmas2026(current)) return;
+  if (!isNewYear2027(current)) return;
   final prefs = await SharedPreferences.getInstance();
-  if (prefs.getBool(_kChristmas2026AutoShownKey) == true) return;
-  await prefs.setBool(_kChristmas2026AutoShownKey, true);
+  if (prefs.getBool(_kNewYear2027AutoShownKey) == true) return;
+  await prefs.setBool(_kNewYear2027AutoShownKey, true);
   if (!context.mounted) return;
-  await showChristmas2026EasterEgg(context);
+  await showNewYear2027EasterEgg(context);
 }
 
-/// Shows the interactive 2026-12-25 Christmas Easter Egg overlay.
-Future<void> showChristmas2026EasterEgg(BuildContext context) {
+/// Shows the interactive 2027-01-01 New Year's Day Easter Egg overlay.
+Future<void> showNewYear2027EasterEgg(BuildContext context) {
   HapticFeedback.mediumImpact();
   return showGeneralDialog<void>(
     context: context,
     barrierDismissible: true,
-    barrierLabel: '关闭圣诞彩蛋',
-    barrierColor: const Color(0xCC071320),
+    barrierLabel: '关闭元旦彩蛋',
+    barrierColor: const Color(0xCC0D0A18),
     transitionDuration: const Duration(milliseconds: 420),
-    pageBuilder: (ctx, anim, secondaryAnim) => const _Christmas2026Overlay(),
+    pageBuilder: (ctx, anim, secondaryAnim) => const _NewYear2027Overlay(),
     transitionBuilder: (ctx, anim, secondaryAnim, child) {
       final curved = CurvedAnimation(parent: anim, curve: Curves.easeOutCubic);
       return FadeTransition(
@@ -48,7 +48,7 @@ Future<void> showChristmas2026EasterEgg(BuildContext context) {
   );
 }
 
-class _SnowParticle {
+class _SparkParticle {
   double x;
   double y;
   final double radius;
@@ -56,9 +56,9 @@ class _SnowParticle {
   final double driftX;
   final double phase;
   final double opacity;
-  final bool isGold;
+  final Color color;
 
-  _SnowParticle({
+  _SparkParticle({
     required this.x,
     required this.y,
     required this.radius,
@@ -66,7 +66,7 @@ class _SnowParticle {
     required this.driftX,
     required this.phase,
     required this.opacity,
-    this.isGold = false,
+    required this.color,
   });
 }
 
@@ -87,74 +87,80 @@ class _BurstSpark {
   }) : life = 1.0;
 }
 
-class _Christmas2026Overlay extends StatefulWidget {
-  const _Christmas2026Overlay();
+class _NewYear2027Overlay extends StatefulWidget {
+  const _NewYear2027Overlay();
 
   @override
-  State<_Christmas2026Overlay> createState() => _Christmas2026OverlayState();
+  State<_NewYear2027Overlay> createState() => _NewYear2027OverlayState();
 }
 
-class _Christmas2026OverlayState extends State<_Christmas2026Overlay>
+class _NewYear2027OverlayState extends State<_NewYear2027Overlay>
     with TickerProviderStateMixin {
   static const List<({String title, String body, String tag})> _fortunes = [
     (
-      title: '雪落生金 · 岁末盈余',
-      body: '愿你的净资产像冬日瑞雪一样越积越厚，每一笔记录都通向更自由的 2027。',
-      tag: '2026 圣诞限定上上签',
+      title: '新岁开篇 · 财源广进',
+      body: '2027 第一笔好意头已到账！愿你的净资产节节攀升，全年现金流充沛从容。',
+      tag: '2027 元旦上上签',
     ),
     (
-      title: '收支有度 · 温暖常伴',
-      body: '把每一分钱花在真正热爱的人与事上，账本里装满热红酒、礼物与稳稳的安全感。',
-      tag: '2026 圣诞温暖签',
+      title: '收支有度 · 稳稳幸福',
+      body: '把每一分预算都花在热爱的生活里，新的一年少一点焦虑，多一份踏实盈余。',
+      tag: '2027 元旦安然签',
     ),
     (
-      title: '财源滚滚 · 预算常绿',
-      body: '像永不褪色的圣诞松柏一样，现金流四季常青，预算执行永远从容不迫。',
-      tag: '2026 圣诞常青签',
+      title: '复利生长 · 积微成著',
+      body: '像坚持记下的每一笔小账一样，时间会奖励每一个认真规划未来的你。',
+      tag: '2027 元旦成长签',
     ),
     (
-      title: '心想事成 · 幸运加倍',
-      body: '叮叮当！圣诞老人悄悄给你的储蓄罐施了魔法：冲动消费清零，意外惊喜翻倍！',
-      tag: '2026 圣诞奇迹签',
+      title: '鸿运当头 · 惊喜翻倍',
+      body: '新年烟花点亮钱包！愿你今年冲动消费归零，加薪与意外惊喜统统加倍！',
+      tag: '2027 元旦好运签',
     ),
     (
-      title: '自由掌控 · 步履不停',
-      body: '感谢这一年认真打理生活的自己。FreeMyFinance 祝你 2026 圣诞快乐，新岁皆坦途！',
-      tag: '2026 圣诞纪念签',
+      title: '焕新出发 · 自由掌控',
+      body: '告别过去一年的账本，FreeMyFinance 祝你 2027 元旦快乐，新岁皆坦途！',
+      tag: '2027 元旦纪念签',
     ),
   ];
 
   final math.Random _rng = math.Random();
-  final List<_SnowParticle> _snow = [];
+  final List<_SparkParticle> _ambient = [];
   final List<_BurstSpark> _sparks = [];
   late final Ticker _ticker;
-  late final AnimationController _giftBounce;
+  late final AnimationController _bagBounce;
   Duration _lastTick = Duration.zero;
   double _time = 0;
-  bool _unwrapped = false;
+  bool _opened = false;
   int _fortuneIndex = 0;
 
   @override
   void initState() {
     super.initState();
     _fortuneIndex = _rng.nextInt(_fortunes.length);
-    for (var i = 0; i < 72; i++) {
-      _snow.add(
-        _SnowParticle(
+    const ambientColors = [
+      Color(0xFFFFD166),
+      Color(0xFFFF9F1C),
+      Color(0xFFFF595E),
+      Color(0xFFFFF3C4),
+    ];
+    for (var i = 0; i < 64; i++) {
+      _ambient.add(
+        _SparkParticle(
           x: _rng.nextDouble(),
           y: _rng.nextDouble(),
-          radius: 1.6 + _rng.nextDouble() * 3.4,
-          speedY: 0.045 + _rng.nextDouble() * 0.11,
-          driftX: 0.015 + _rng.nextDouble() * 0.035,
+          radius: 1.5 + _rng.nextDouble() * 3.0,
+          speedY: 0.035 + _rng.nextDouble() * 0.085,
+          driftX: 0.012 + _rng.nextDouble() * 0.03,
           phase: _rng.nextDouble() * math.pi * 2,
           opacity: 0.35 + _rng.nextDouble() * 0.6,
-          isGold: i % 7 == 0,
+          color: ambientColors[i % ambientColors.length],
         ),
       );
     }
-    _giftBounce = AnimationController(
+    _bagBounce = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1400),
+      duration: const Duration(milliseconds: 1350),
     )..repeat(reverse: true);
 
     _ticker = createTicker((elapsed) {
@@ -168,9 +174,10 @@ class _Christmas2026OverlayState extends State<_Christmas2026Overlay>
 
   void _stepParticles(double dt) {
     _time += dt;
-    for (final p in _snow) {
+    for (final p in _ambient) {
+      // Gently drift downward like falling golden confetti.
       p.y += p.speedY * dt;
-      p.x += math.sin(_time * 1.6 + p.phase) * p.driftX * dt;
+      p.x += math.sin(_time * 1.5 + p.phase) * p.driftX * dt;
       if (p.y > 1.05) {
         p.y = -0.05;
         p.x = _rng.nextDouble();
@@ -181,8 +188,8 @@ class _Christmas2026OverlayState extends State<_Christmas2026Overlay>
     for (var i = _sparks.length - 1; i >= 0; i--) {
       final s = _sparks[i];
       s.origin += Offset(s.vx * dt, s.vy * dt);
-      s.vy += 260 * dt;
-      s.life -= dt * 1.15;
+      s.vy += 240 * dt;
+      s.life -= dt * 1.1;
       if (s.life <= 0) {
         _sparks.removeAt(i);
       }
@@ -190,45 +197,45 @@ class _Christmas2026OverlayState extends State<_Christmas2026Overlay>
     if (mounted) setState(() {});
   }
 
-  void _spawnBurst(Offset position, {int count = 28}) {
+  void _spawnBurst(Offset position, {int count = 30}) {
     const palette = [
       Color(0xFFFFD166),
-      Color(0xFFEF476F),
-      Color(0xFF06D6A0),
-      Color(0xFFFFFFFF),
+      Color(0xFFFF595E),
       Color(0xFFFF9F1C),
+      Color(0xFF06D6A0),
+      Color(0xFFFFF8E1),
     ];
     for (var i = 0; i < count; i++) {
       final angle = _rng.nextDouble() * math.pi * 2;
-      final speed = 70 + _rng.nextDouble() * 210;
+      final speed = 75 + _rng.nextDouble() * 220;
       _sparks.add(
         _BurstSpark(
           origin: position,
           vx: math.cos(angle) * speed,
-          vy: math.sin(angle) * speed - 70,
+          vy: math.sin(angle) * speed - 75,
           color: palette[i % palette.length],
-          size: 3.0 + _rng.nextDouble() * 4.5,
+          size: 3.0 + _rng.nextDouble() * 4.2,
         ),
       );
     }
   }
 
-  void _unwrapGift(Offset globalCenter) {
+  void _openPacket(Offset globalCenter) {
     HapticFeedback.heavyImpact();
-    _spawnBurst(globalCenter, count: 42);
-    setState(() => _unwrapped = true);
+    _spawnBurst(globalCenter, count: 44);
+    setState(() => _opened = true);
   }
 
   void _nextFortune(Offset globalCenter) {
     HapticFeedback.selectionClick();
-    _spawnBurst(globalCenter, count: 24);
+    _spawnBurst(globalCenter, count: 26);
     setState(() => _fortuneIndex = (_fortuneIndex + 1) % _fortunes.length);
   }
 
   @override
   void dispose() {
     _ticker.dispose();
-    _giftBounce.dispose();
+    _bagBounce.dispose();
     super.dispose();
   }
 
@@ -242,15 +249,15 @@ class _Christmas2026OverlayState extends State<_Christmas2026Overlay>
         behavior: HitTestBehavior.translucent,
         onTapDown: (d) {
           HapticFeedback.lightImpact();
-          _spawnBurst(d.localPosition, count: 16);
+          _spawnBurst(d.localPosition, count: 18);
         },
         child: Stack(
           fit: StackFit.expand,
           children: [
             IgnorePointer(
               child: CustomPaint(
-                painter: _SnowAndSparksPainter(
-                  snow: _snow,
+                painter: _FireworksPainter(
+                  ambient: _ambient,
                   sparks: _sparks,
                   time: _time,
                 ),
@@ -273,13 +280,13 @@ class _Christmas2026OverlayState extends State<_Christmas2026Overlay>
                           begin: Alignment.topLeft,
                           end: Alignment.bottomRight,
                           colors: [
-                            Color(0xFF16382C),
-                            Color(0xFF0E2433),
-                            Color(0xFF2B1626),
+                            Color(0xFF36101E),
+                            Color(0xFF191534),
+                            Color(0xFF3B220C),
                           ],
                         ),
                         border: Border.all(
-                          color: const Color(0x66FFD166),
+                          color: const Color(0x77FFD166),
                           width: 1.4,
                         ),
                         boxShadow: const [
@@ -305,7 +312,7 @@ class _Christmas2026OverlayState extends State<_Christmas2026Overlay>
                                   borderRadius: BorderRadius.circular(20),
                                 ),
                                 child: const Text(
-                                  '🎄 2026.12.25 节日彩蛋',
+                                  '🎆 2027.01.01 元旦彩蛋',
                                   style: TextStyle(
                                     color: Color(0xFFFFD166),
                                     fontSize: 12,
@@ -327,18 +334,18 @@ class _Christmas2026OverlayState extends State<_Christmas2026Overlay>
                           ),
                           const SizedBox(height: 10),
                           const Text(
-                            'Merry Christmas!',
+                            'Happy New Year 2027!',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               color: Colors.white,
-                              fontSize: 26,
+                              fontSize: 25,
                               fontWeight: FontWeight.w900,
                               letterSpacing: -0.5,
                             ),
                           ),
                           const SizedBox(height: 6),
                           const Text(
-                            '点击屏幕任意位置可绽放金币雪花 ✨',
+                            '点击屏幕任意位置可燃放金色烟花 ✨',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               color: Colors.white70,
@@ -349,9 +356,9 @@ class _Christmas2026OverlayState extends State<_Christmas2026Overlay>
                           AnimatedSwitcher(
                             duration: const Duration(milliseconds: 420),
                             switchInCurve: Curves.easeOutBack,
-                            child: !_unwrapped
-                                ? _buildClosedGift(size)
-                                : _buildUnwrappedCard(fortune, size),
+                            child: !_opened
+                                ? _buildClosedPacket(size)
+                                : _buildOpenedCard(fortune, size),
                           ),
                         ],
                       ),
@@ -366,14 +373,14 @@ class _Christmas2026OverlayState extends State<_Christmas2026Overlay>
     );
   }
 
-  Widget _buildClosedGift(Size screenSize) {
+  Widget _buildClosedPacket(Size screenSize) {
     return Column(
-      key: const ValueKey('christmas-gift-closed'),
+      key: const ValueKey('newyear-packet-closed'),
       children: [
         AnimatedBuilder(
-          animation: _giftBounce,
+          animation: _bagBounce,
           builder: (context, child) {
-            final t = _giftBounce.value;
+            final t = _bagBounce.value;
             final dy = -8 * math.sin(t * math.pi);
             final tilt = 0.05 * math.sin(t * math.pi * 2);
             return Transform.translate(
@@ -382,16 +389,16 @@ class _Christmas2026OverlayState extends State<_Christmas2026Overlay>
             );
           },
           child: GestureDetector(
-            key: const ValueKey('christmas-unwrap-btn'),
-            onTap: () => _unwrapGift(
+            key: const ValueKey('newyear-open-btn'),
+            onTap: () => _openPacket(
               Offset(screenSize.width / 2, screenSize.height / 2),
             ),
             child: Container(
               width: 128,
               height: 128,
-              decoration: BoxDecoration(
+              decoration: const BoxDecoration(
                 shape: BoxShape.circle,
-                gradient: const RadialGradient(
+                gradient: RadialGradient(
                   colors: [Color(0x55FFD166), Color(0x00FFD166)],
                 ),
               ),
@@ -419,7 +426,7 @@ class _Christmas2026OverlayState extends State<_Christmas2026Overlay>
                   ],
                 ),
                 child: const Icon(
-                  Icons.card_giftcard_rounded,
+                  Icons.celebration_rounded,
                   size: 48,
                   color: Color(0xFFFFD166),
                 ),
@@ -429,17 +436,17 @@ class _Christmas2026OverlayState extends State<_Christmas2026Overlay>
         ),
         const SizedBox(height: 14),
         FilledButton.icon(
-          onPressed: () => _unwrapGift(
+          onPressed: () => _openPacket(
             Offset(screenSize.width / 2, screenSize.height / 2),
           ),
           style: FilledButton.styleFrom(
             backgroundColor: const Color(0xFFFFD166),
-            foregroundColor: const Color(0xFF1A2421),
+            foregroundColor: const Color(0xFF2B1418),
             padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
           ),
           icon: const Icon(Icons.auto_awesome_rounded, size: 18),
           label: const Text(
-            '拆开 2026 圣诞礼盒',
+            '拆开 2027 元旦福袋',
             style: TextStyle(fontWeight: FontWeight.w800),
           ),
         ),
@@ -447,17 +454,17 @@ class _Christmas2026OverlayState extends State<_Christmas2026Overlay>
     );
   }
 
-  Widget _buildUnwrappedCard(
+  Widget _buildOpenedCard(
     ({String title, String body, String tag}) fortune,
     Size screenSize,
   ) {
     return Column(
-      key: const ValueKey('christmas-gift-unwrapped'),
+      key: const ValueKey('newyear-packet-opened'),
       children: [
         AnimatedSwitcher(
           duration: const Duration(milliseconds: 280),
           child: Container(
-            key: ValueKey('christmas-fortune-$_fortuneIndex'),
+            key: ValueKey('newyear-fortune-$_fortuneIndex'),
             width: double.infinity,
             padding: const EdgeInsets.all(18),
             decoration: BoxDecoration(
@@ -490,7 +497,7 @@ class _Christmas2026OverlayState extends State<_Christmas2026Overlay>
                   fortune.body,
                   textAlign: TextAlign.center,
                   style: const TextStyle(
-                    color: Color(0xFFE6F1F5),
+                    color: Color(0xFFFFF3E0),
                     fontSize: 14,
                     height: 1.5,
                   ),
@@ -521,11 +528,11 @@ class _Christmas2026OverlayState extends State<_Christmas2026Overlay>
               child: FilledButton.icon(
                 onPressed: () => Navigator.of(context).pop(),
                 style: FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFF06D6A0),
-                  foregroundColor: const Color(0xFF082019),
+                  backgroundColor: const Color(0xFFFF595E),
+                  foregroundColor: Colors.white,
                   padding: const EdgeInsets.symmetric(vertical: 12),
                 ),
-                icon: const Icon(Icons.favorite_rounded, size: 18),
+                icon: const Icon(Icons.celebration_rounded, size: 18),
                 label: const Text(
                   '收下祝福',
                   style: TextStyle(fontWeight: FontWeight.w800),
@@ -539,13 +546,13 @@ class _Christmas2026OverlayState extends State<_Christmas2026Overlay>
   }
 }
 
-class _SnowAndSparksPainter extends CustomPainter {
-  final List<_SnowParticle> snow;
+class _FireworksPainter extends CustomPainter {
+  final List<_SparkParticle> ambient;
   final List<_BurstSpark> sparks;
   final double time;
 
-  const _SnowAndSparksPainter({
-    required this.snow,
+  const _FireworksPainter({
+    required this.ambient,
     required this.sparks,
     required this.time,
   });
@@ -553,10 +560,11 @@ class _SnowAndSparksPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()..style = PaintingStyle.fill;
-    for (final p in snow) {
-      final twinkle = 0.75 + 0.25 * math.sin(time * 3.0 + p.phase);
-      paint.color = (p.isGold ? const Color(0xFFFFD166) : Colors.white)
-          .withValues(alpha: (p.opacity * twinkle).clamp(0.1, 1.0));
+    for (final p in ambient) {
+      final twinkle = 0.72 + 0.28 * math.sin(time * 3.2 + p.phase);
+      paint.color = p.color.withValues(
+        alpha: (p.opacity * twinkle).clamp(0.1, 1.0),
+      );
       canvas.drawCircle(
         Offset(p.x * size.width, p.y * size.height),
         p.radius,
@@ -570,5 +578,5 @@ class _SnowAndSparksPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _SnowAndSparksPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _FireworksPainter oldDelegate) => true;
 }
