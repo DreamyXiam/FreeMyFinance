@@ -140,9 +140,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
 
     expect(find.text('新春快乐 · 恭喜发财'), findsOneWidget);
-    expect(find.text('拆开 2027 新春红包'), findsOneWidget);
+    expect(find.text('拆开 2027 新春祝福'), findsOneWidget);
 
-    await tester.tap(find.text('拆开 2027 新春红包'));
+    await tester.tap(find.text('拆开 2027 新春祝福'));
     await tester.pump(const Duration(milliseconds: 500));
 
     expect(find.text('再抽一签'), findsOneWidget);

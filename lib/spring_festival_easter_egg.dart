@@ -461,7 +461,7 @@ class _SpringFestival2027OverlayState extends State<_SpringFestival2027Overlay>
           ),
           icon: const Icon(Icons.auto_awesome_rounded, size: 18),
           label: const Text(
-            '拆开 2027 新春红包',
+            '拆开 2027 新春祝福',
             style: TextStyle(fontWeight: FontWeight.w800),
           ),
         ),
