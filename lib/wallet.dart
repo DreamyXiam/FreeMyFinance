@@ -506,19 +506,29 @@ class _WalletPageState extends State<WalletPage>
                         ),
                       ),
                     ),
-                  const Spacer(),
+                  const SizedBox(width: 8),
                   if (_currency != '全部')
-                    Text(
-                      _currency,
-                      style: TextStyle(
-                        color: c.muted,
-                        fontWeight: FontWeight.w600,
+                    Expanded(
+                      child: Text(
+                        _currency,
+                        textAlign: TextAlign.end,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: c.muted,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     )
                   else if (items.isNotEmpty)
-                    Text(
-                      '上下滑动切卡 · 双击翻面',
-                      style: TextStyle(color: c.muted, fontSize: 11),
+                    Expanded(
+                      child: Text(
+                        '上下滑动切卡 · 双击翻面',
+                        textAlign: TextAlign.end,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: c.muted, fontSize: 11),
+                      ),
                     ),
                 ],
               ),
