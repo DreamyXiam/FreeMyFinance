@@ -46,7 +46,7 @@ jobs:
 
       - run: flutter pub get
 
-      - name: Attach iOS WidgetKit extension target
+      - name: Configure iOS alternate app icons (no extensions)
         run: |
           if ! ruby -e "require 'xcodeproj'" 2>/dev/null; then
             gem install xcodeproj --no-document
