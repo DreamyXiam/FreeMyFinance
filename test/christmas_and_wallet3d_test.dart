@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:free_my_finance/be_ui.dart';
 import 'package:free_my_finance/new_year_easter_egg.dart';
+import 'package:free_my_finance/spring_festival_easter_egg.dart';
 import 'package:free_my_finance/ledger.dart';
 import 'package:free_my_finance/main.dart';
 import 'package:free_my_finance/wallet.dart';
@@ -85,6 +86,79 @@ void main() {
     );
     await tester.pump();
     expect(find.text('Happy New Year 2027!'), findsNothing);
+  });
+
+  test('isSpringFestival2027 triggers strictly on 2027-02-06', () {
+    expect(isSpringFestival2027(DateTime(2027, 2, 6, 0, 0)), isTrue);
+    expect(isSpringFestival2027(DateTime(2027, 2, 6, 23, 59)), isTrue);
+    expect(isSpringFestival2027(DateTime(2027, 2, 5, 23, 59)), isFalse);
+    expect(isSpringFestival2027(DateTime(2027, 2, 7, 0, 1)), isFalse);
+    expect(isSpringFestival2027(DateTime(2026, 2, 6)), isFalse);
+    expect(isSpringFestival2027(DateTime(2028, 2, 6)), isFalse);
+  });
+
+  testWidgets('Spring Festival 2027 auto-triggers only on 2027-02-06 and opens red packet', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'last_seen_app_version_v1': '99.0.0',
+      'has_seen_initial_auth_v1': true,
+      'onboarding_never_show_v1': true,
+      'new_year_2027_auto_shown_v1': true,
+      'spring_festival_2027_auto_shown_v1': true,
+    });
+    final ledger = await Ledger.load();
+    late BuildContext hostContext;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: beTheme(),
+        home: Builder(
+          builder: (context) {
+            hostContext = context;
+            return Home(ledger: ledger);
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('spring_festival_2027_auto_shown_v1');
+
+    await maybeAutoTriggerSpringFestival2027(
+      hostContext,
+      now: DateTime(2027, 2, 5, 20, 0),
+    );
+    await tester.pump();
+    expect(find.text('新春快乐 · 恭喜发财'), findsNothing);
+
+    maybeAutoTriggerSpringFestival2027(
+      hostContext,
+      now: DateTime(2027, 2, 6, 9, 0),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('新春快乐 · 恭喜发财'), findsOneWidget);
+    expect(find.text('拆开 2027 新春红包'), findsOneWidget);
+
+    await tester.tap(find.text('拆开 2027 新春红包'));
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('再抽一签'), findsOneWidget);
+    expect(find.text('收下祝福'), findsOneWidget);
+
+    await tester.tap(find.text('收下祝福'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('新春快乐 · 恭喜发财'), findsNothing);
+
+    await maybeAutoTriggerSpringFestival2027(
+      hostContext,
+      now: DateTime(2027, 2, 6, 21, 0),
+    );
+    await tester.pump();
+    expect(find.text('新春快乐 · 恭喜发财'), findsNothing);
   });
 
   testWidgets('WalletPage supports 3D deck styles, 3D card flip, and shuffle', (

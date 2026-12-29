@@ -17,6 +17,7 @@ void main() {
       'has_seen_initial_auth_v1': true,
       'onboarding_never_show_v1': true,
         'new_year_2027_auto_shown_v1': true,
+        'spring_festival_2027_auto_shown_v1': true,
     });
     final ledger = await Ledger.load();
     await ledger.addAccount(Account(id: 'a', name: '现金', openingCents: 0));

@@ -14,6 +14,7 @@ void main() {
       'has_seen_initial_auth_v1': true,
       'onboarding_never_show_v1': true,
         'new_year_2027_auto_shown_v1': true,
+        'spring_festival_2027_auto_shown_v1': true,
     });
     final real = await Ledger.load();
     await real.addAccount(Account(id: 'real-1', name: '真实账户', openingCents: 50000));
@@ -55,6 +56,7 @@ void main() {
       'has_seen_initial_auth_v1': true,
       'onboarding_never_show_v1': true,
         'new_year_2027_auto_shown_v1': true,
+        'spring_festival_2027_auto_shown_v1': true,
     });
     final real = await Ledger.load();
     await real.addAccount(Account(id: 'real-1', name: '我的真实金库', openingCents: 123400));

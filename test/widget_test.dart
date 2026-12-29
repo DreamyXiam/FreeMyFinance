@@ -11,6 +11,7 @@ void main() {
       'has_seen_initial_auth_v1': true,
       'onboarding_never_show_v1': true,
         'new_year_2027_auto_shown_v1': true,
+        'spring_festival_2027_auto_shown_v1': true,
     });
     await tester.pumpWidget(const FinanceApp());
     await tester.pumpAndSettle();

@@ -17,6 +17,7 @@ void main() {
       'has_seen_initial_auth_v1': true,
       'onboarding_never_show_v1': true,
         'new_year_2027_auto_shown_v1': true,
+        'spring_festival_2027_auto_shown_v1': true,
     });
       final l = await Ledger.load();
       for (var i = 0; i < 3; i++) {
@@ -52,6 +53,7 @@ void main() {
       'has_seen_initial_auth_v1': true,
       'onboarding_never_show_v1': true,
         'new_year_2027_auto_shown_v1': true,
+        'spring_festival_2027_auto_shown_v1': true,
     });
     final l = await Ledger.load();
     await l.addAccount(Account(id: 'a1', name: '隐私卡', openingCents: 12345));
