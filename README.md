@@ -2,9 +2,22 @@
 
 **FreeMyFinance** 是一款面向 Android 与 iOS 的**本地优先（Local-First）**个人记账与多币种资产管理应用。默认纯本机离线使用，同时支持**可选自建云同步**（邮箱验证码账号 / WebDAV 网盘），让你在换机、重装与多设备之间无缝衔接，所有敏感凭据（完整卡号、CVV 安全码、API Key）始终隔离在本机安全区。
 
-- **当前版本**：`v1.1.2`（`versionCode 10`，Android 真机 `arm64-v8a` 精简签名包 **`16.68 MB`**，较上版直降 **82.1%**）
+- **当前版本**：`v1.2.0`（`versionCode 11`，Android 真机 `arm64-v8a` 精简安装包约 **`16.7 MB`**）
 - **下载渠道**：[GitHub Releases 最新版](https://github.com/DreamyXiam/FreeMyFinance/releases/latest) ｜ 国内备用直链见 [update_sources.md](update_sources.md)
-- **v1.1.2 APK SHA-256**：`ac953dffbd4278a0f2ef0a5d8f3447d74df6d6d193ef930e0dd2889493d24e45`
+- **默认云同步节点**：`https://8.133.211.34:4434`（兼容旧版 `HTTP :4433`）
+
+---
+
+## 🆕 v1.2.0 更新亮点
+
+- **多端双向同步与并发保护**：新增三方合并同步（`base_revision` + `409` 冲突自动合并重试）、递归规范化 JSON 比较、冲突合并时优先保留本地设置与分类规则、退出/换号统一清理同步状态、WebDAV 同步消除重复全量下载；服务端写入前启用 `BEGIN IMMEDIATE` 避免双端并发报错。
+- **HTTPS 双栈与服务端增强**：内置 Let's Encrypt 纯 IP `shortlived` SSL 自动续期（`server/ssl_manager.py`），同时兼容旧版 `v1.1.1`（`HTTP :4433`）；后台用户表新增 **App 版本**与 **登录 IP（地域）**展示，并支持**测试用户定向推送更新**。
+- **卡面库上云与批量导入**：`card_catalog.json` 从 App 内置包体迁移至服务端 `/api/v1/cards`（客户端本地缓存），新增工商银行马年生肖卡（一马当先版）、农业银行山水贵宾卡（普卡）等，服务端 GUI 新增「卡面库」标签页支持 JSON/CSV 批量导入。
+- **极简卡面与 Wallet 叠层**：默认采用克制的 **「Wallet 叠层」** 风格（含随卡面主色变化的柔和氛围光）与真实物理弹簧惯性滚动；正面仅保留余额与后四位卡号，背面整合账户名、类型/币种、有效期、额度、账单日与还款日。
+- **Android 4 款桌面小组件**：新增财务概览、快捷记账、本月预算（含进度条）、当日收支，支持余额隐藏打码与演示模式数据联动。
+- **自动记账、分类规则与周期账单修复**：大幅优化微信/支付宝 OCR 商户提取、分类记忆规则 `exp:`/`inc:` 隔离与自动拆分预填、严格查重开关、演示模式自动记账隔离；修复周期账单 DST 偏移、季付/年付日期推进并支持编辑规则。
+- **汇率与安全修复**：服务器每日汇率持久化固化至 SQLite 并每 6 小时自动刷新，修复客户端保存与恢复 `server` 来源汇率失败的问题；查看/编辑 CVV 及查看完整卡号强制使用纯生物验证（`biometricOnly: true`），无需强制开启整机应用锁。
+- **iOS 证书签名兼容与快捷指令**：CI 默认生成不含 `PlugIns` 扩展与 `App Group` 的纯净无签名 IPA（保留备用桌面图标），直接兼容个人/自购证书签名；快捷指令完整支持 `freemyfinance://share-image?source=pasteboard`、`scan`、`add`、`home`。
 
 ---
 
@@ -42,7 +55,7 @@
 ### 🔄 国内直连更新、Markdown 更新日志与零侵入演示模式
 - **国内直连版本检查**：默认仅拉取约 200 字节 JSON 版本信息（无需访问 GitHub），APK 安装包通过外部高速直链分发以节省服务器流量；保留 GitHub Release 源切换。
 - **更新弹窗 Markdown 渲染 & 历代版本更新内容**：内置零依赖轻量 Markdown 组件（标题、加粗、行内代码、有序/无序列表及分割线）；「我的 → 关于应用 → 更新设置」下方内置 `v1.0.0` ～ `v1.1.0` 完整更新日志；下载完成后严格校验签名证书与版本号后原地覆盖安装。
-- **纯内存演示模式**：位于「我的 → 关于应用 → 演示模式」，进入、增删改与退出均不读写任何真实账本数据。
+- **纯内存演示模式**：位于「我的 → 关于应用 → 演示模式」，进入、增删改与退出均不读写任何真实账本数据，且桌面小组件联动切换演示数据、自动记账自动隔离。
 
 ---
 
@@ -68,8 +81,12 @@ flutter test
 flutter build apk --release --target-platform android-arm64 --split-debug-info=build/debug-info
 ```
 
+### iOS 快捷指令（iPhone / iPad 通用，无需扩展）
+- **截屏一键识图记账**：快捷指令依次添加 `截屏` → `拷贝到剪贴板` → `打开 URL`（`freemyfinance://share-image?source=pasteboard`）；
+- **单步直达**：`freemyfinance://scan`（识图记账）、`freemyfinance://add`（快速记账）、`freemyfinance://home`（回到首页）。
+
 ### Android 正式版签名
-将 `android/key.properties.example` 复制为 `android/key.properties` 并填入自己的签名密钥配置（严禁提交密钥文件与 `key.properties`、`server/.env`、`server/frpc.toml`、`server/data/`）。未配置正式签名时，Release 构建不会回退使用调试密钥。
+将 `android/key.properties.example` 复制为 `android/key.properties` 并填入自己的签名密钥配置（严禁提交密钥文件与 `key.properties`、`server/.env`、`server/frpc.toml`、`server/data/`）。GitHub Actions 同样支持通过 Secrets（`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`）自动完成签名。未配置正式签名时，Release 构建不会回退使用调试密钥。
 
 ---
 
