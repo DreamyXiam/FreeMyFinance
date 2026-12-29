@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:free_my_finance/ledger.dart';
 import 'package:free_my_finance/remote_rates.dart';
 
 void main() {
@@ -84,5 +86,24 @@ void main() {
     expect(res.rates['HKD'], 923456);
     expect(res.rates['USD'], 7250123);
     expect(res.providerTime, '2026-12-25 08:00:00');
+  });
+
+  test('Ledger saves and restores server exchange rates cleanly', () async {
+    SharedPreferences.setMockInitialValues({});
+    final ledger = await Ledger.load();
+    await ledger.setManualRates(
+      {'USD': 7250123, 'HKD': 923456},
+      source: 'server',
+      providerTime: '2026-12-29 08:00:00',
+    );
+    expect(ledger.rateSource, 'server');
+    expect(ledger.rateProviderTime, '2026-12-29 08:00:00');
+    expect(ledger.manualRates['USD'], 7250123);
+
+    final backup = ledger.exportBackup();
+    await ledger.restoreBackup(backup);
+    expect(ledger.rateSource, 'server');
+    expect(ledger.rateProviderTime, '2026-12-29 08:00:00');
+    expect(ledger.manualRates['HKD'], 923456);
   });
 }

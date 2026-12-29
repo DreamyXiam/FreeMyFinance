@@ -643,7 +643,7 @@ class Ledger extends ChangeNotifier {
       }
       final source = data['rateSource'] ?? 'manual';
       final providerTime = data['rateProviderTime'];
-      if ((source != 'manual' && source != 'apihz') ||
+      if ((source != 'manual' && source != 'apihz' && source != 'server') ||
           (providerTime != null &&
               (providerTime is! String ||
                   !RegExp(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$')
@@ -880,11 +880,12 @@ class Ledger extends ChangeNotifier {
     String source = 'manual',
     String? providerTime,
   }) async {
-    if ((source != 'manual' && source != 'apihz') ||
-        (source == 'apihz' &&
-            (providerTime == null ||
-                !RegExp(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$')
-                    .hasMatch(providerTime)))) {
+    final validTime =
+        providerTime != null &&
+        RegExp(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$').hasMatch(providerTime);
+    if ((source != 'manual' && source != 'apihz' && source != 'server') ||
+        (source == 'apihz' && !validTime) ||
+        (source == 'server' && providerTime != null && !validTime)) {
       throw StateError('汇率来源无效');
     }
     for (final e in rates.entries) {
@@ -901,7 +902,9 @@ class Ledger extends ChangeNotifier {
       rates: Map.of(rates),
       ratesDate: DateTime.now(),
       nextRateSource: source,
-      nextProviderTime: source == 'apihz' ? providerTime : null,
+      nextProviderTime: (source == 'apihz' || source == 'server')
+          ? providerTime
+          : null,
     );
   }
 
