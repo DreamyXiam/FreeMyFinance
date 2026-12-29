@@ -2538,6 +2538,7 @@ if __name__ == "__main__":
                 host=_settings.host,
                 port=https_port,
                 reload=False,
+                timeout_keep_alive=65,
                 ssl_certfile=cert_file,
                 ssl_keyfile=key_file,
             )
@@ -2551,7 +2552,13 @@ if __name__ == "__main__":
             https_port,
         )
         threading.Thread(target=_run_https, name="https-uvicorn", daemon=True).start()
-        uvicorn.run("app:app", host=_settings.host, port=_settings.port, reload=False)
+        uvicorn.run(
+            "app:app",
+            host=_settings.host,
+            port=_settings.port,
+            reload=False,
+            timeout_keep_alive=65,
+        )
     else:
         logger.info(
             "Starting FreeMyFinance Sync Server v%s on http://%s:%d",
@@ -2559,4 +2566,10 @@ if __name__ == "__main__":
             _settings.host,
             _settings.port,
         )
-        uvicorn.run("app:app", host=_settings.host, port=_settings.port, reload=False)
+        uvicorn.run(
+            "app:app",
+            host=_settings.host,
+            port=_settings.port,
+            reload=False,
+            timeout_keep_alive=65,
+        )

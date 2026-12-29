@@ -75,9 +75,18 @@ class UpdateChecker {
     if (token != null && token.isNotEmpty) {
       headers['Authorization'] = 'Bearer $token';
     }
-    final response = await client
-        .get(Uri.parse('$base/api/v1/app/update'), headers: headers)
-        .timeout(const Duration(seconds: 6));
+    late http.Response response;
+    for (var attempt = 1; ; attempt++) {
+      try {
+        response = await client
+            .get(Uri.parse('$base/api/v1/app/update'), headers: headers)
+            .timeout(const Duration(seconds: 10));
+        break;
+      } catch (e) {
+        if (attempt >= 2) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+      }
+    }
     if (response.statusCode != 200) throw const FormatException('更新源不可用');
     final data = jsonDecode(utf8.decode(response.bodyBytes));
     if (data is! Map<String, dynamic>) throw const FormatException('更新响应无效');

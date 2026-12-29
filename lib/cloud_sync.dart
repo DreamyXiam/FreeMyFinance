@@ -511,7 +511,8 @@ class CloudSyncController extends ChangeNotifier {
   static const _secWebdavPass = 'fmf_cloud_webdav_pass_v1';
   static const _secWebdavEncKey = 'fmf_cloud_webdav_enckey_v1';
 
-  final http.Client _client;
+  final bool _ownsClient;
+  http.Client _client;
   final CloudSecretVault _vault;
 
   CloudSyncMode mode = CloudSyncMode.none;
@@ -545,8 +546,43 @@ class CloudSyncController extends ChangeNotifier {
   bool _suppressThemeAutoPush = false;
 
   CloudSyncController({http.Client? client, CloudSecretVault? vault})
-    : _client = client ?? http.Client(),
+    : _ownsClient = client == null,
+      _client = client ?? http.Client(),
       _vault = vault ?? const DeviceCloudSecretVault();
+
+  bool _isTransientNetworkError(Object error) {
+    if (error is TimeoutException) return true;
+    final raw = error.toString().toLowerCase();
+    return raw.contains('connection closed') ||
+        raw.contains('connection reset') ||
+        raw.contains('broken pipe') ||
+        raw.contains('socketexception') ||
+        raw.contains('clientexception') ||
+        raw.contains('handshake') ||
+        raw.contains('timed out');
+  }
+
+  /// Executes an HTTP call and automatically retries once with a fresh
+  /// socket/client when a stale keep-alive TLS connection drops on mobile.
+  Future<http.Response> _sendWithRetry(
+    Future<http.Response> Function(http.Client client) action, {
+    int maxAttempts = 2,
+  }) async {
+    for (var attempt = 1; ; attempt++) {
+      try {
+        return await action(_client);
+      } catch (e) {
+        if (attempt >= maxAttempts || !_isTransientNetworkError(e)) {
+          rethrow;
+        }
+        if (_ownsClient) {
+          _client.close();
+          _client = http.Client();
+        }
+        await Future<void>.delayed(Duration(milliseconds: 350 * attempt));
+      }
+    }
+  }
 
   bool get isAccountLoggedIn =>
       mode == CloudSyncMode.account &&
@@ -566,12 +602,14 @@ class CloudSyncController extends ChangeNotifier {
     if (!isAccountLoggedIn) {
       throw const CloudSyncException('请先登录云同步账号以使用每月免费 AI 额度');
     }
-    final resp = await _client
-        .get(
-          Uri.parse('$serverUrl/api/v1/ai/quota'),
-          headers: _apiHeaders(auth: true),
-        )
-        .timeout(const Duration(seconds: 10));
+    final resp = await _sendWithRetry(
+      (c) => c
+          .get(
+            Uri.parse('$serverUrl/api/v1/ai/quota'),
+            headers: _apiHeaders(auth: true),
+          )
+          .timeout(const Duration(seconds: 12)),
+    );
     if (resp.statusCode != 200) {
       throw CloudSyncException(_extractError(resp, '读取共享 AI 额度失败'));
     }
@@ -842,9 +880,11 @@ class CloudSyncController extends ChangeNotifier {
 
   Future<bool> checkServerHealth([String? candidateUrl]) async {
     final base = normalizeServerUrl(candidateUrl ?? serverUrl);
-    final resp = await _client
-        .get(Uri.parse('$base/api/v1/health'))
-        .timeout(const Duration(seconds: 8));
+    final resp = await _sendWithRetry(
+      (c) => c
+          .get(Uri.parse('$base/api/v1/health'))
+          .timeout(const Duration(seconds: 10)),
+    );
     if (resp.statusCode != 200) return false;
     final data = jsonDecode(utf8.decode(resp.bodyBytes));
     return data is Map && data['ok'] == true;
@@ -1147,12 +1187,14 @@ class CloudSyncController extends ChangeNotifier {
   Future<CloudMeta> fetchMeta() async {
     if (!isConnected) return const CloudMeta(hasData: false);
     if (mode == CloudSyncMode.account) {
-      final resp = await _client
-          .get(
-            Uri.parse('$serverUrl/api/v1/sync/meta'),
-            headers: _apiHeaders(auth: true),
-          )
-          .timeout(const Duration(seconds: 12));
+      final resp = await _sendWithRetry(
+        (c) => c
+            .get(
+              Uri.parse('$serverUrl/api/v1/sync/meta'),
+              headers: _apiHeaders(auth: true),
+            )
+            .timeout(const Duration(seconds: 15)),
+      );
       if (resp.statusCode != 200) {
         throw CloudSyncException(_extractError(resp, '读取云端状态失败'));
       }
@@ -1361,12 +1403,14 @@ class CloudSyncController extends ChangeNotifier {
   _downloadRemoteSnapshot({int? revision}) async {
     if (mode == CloudSyncMode.account) {
       final query = revision == null ? '' : '?revision=$revision';
-      final resp = await _client
-          .get(
-            Uri.parse('$serverUrl/api/v1/sync/ledger$query'),
-            headers: _apiHeaders(auth: true),
-          )
-          .timeout(const Duration(seconds: 20));
+      final resp = await _sendWithRetry(
+        (c) => c
+            .get(
+              Uri.parse('$serverUrl/api/v1/sync/ledger$query'),
+              headers: _apiHeaders(auth: true),
+            )
+            .timeout(const Duration(seconds: 20)),
+      );
       if (resp.statusCode != 200) {
         throw CloudSyncException(_extractError(resp, '拉取云端账本失败'));
       }
@@ -1571,13 +1615,15 @@ class CloudSyncController extends ChangeNotifier {
         'device_name': defaultTargetPlatform.name,
         'base_revision': ?baseRevision,
       };
-      final resp = await _client
-          .put(
-            Uri.parse('$serverUrl/api/v1/sync/ledger'),
-            headers: _apiHeaders(json: true, auth: true),
-            body: jsonEncode(body),
-          )
-          .timeout(const Duration(seconds: 20));
+      final resp = await _sendWithRetry(
+        (c) => c
+            .put(
+              Uri.parse('$serverUrl/api/v1/sync/ledger'),
+              headers: _apiHeaders(json: true, auth: true),
+              body: jsonEncode(body),
+            )
+            .timeout(const Duration(seconds: 20)),
+      );
       if (resp.statusCode == 409) {
         return false;
       }
