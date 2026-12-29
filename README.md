@@ -8,6 +8,20 @@
 
 ---
 
+## 📱 实机演示预览
+
+以下截图均在 Android 真机 **`v1.2.0` 演示模式**下拍摄（内置示例数据，非真实账本）：
+
+| 概览与收支月历 | 多币种账户 | Bento 统计 |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/overview.png" width="240" alt="概览与收支月历" /> | <img src="docs/screenshots/accounts.png" width="240" alt="多币种账户" /> | <img src="docs/screenshots/stats.png" width="240" alt="Bento 统计" /> |
+
+| 分类占比与 AI 诊断 | Wallet 叠层卡包 | 3D 卡背详情 |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/stats_categories.png" width="240" alt="分类占比与 AI 诊断" /> | <img src="docs/screenshots/wallet.png" width="240" alt="Wallet 叠层卡包" /> | <img src="docs/screenshots/wallet_back.png" width="240" alt="3D 卡背详情" /> |
+
+---
+
 ## 🆕 v1.2.0 更新亮点
 
 - **多端双向同步与并发保护**：新增三方合并同步（`base_revision` + `409` 冲突自动合并重试）、递归规范化 JSON 比较、冲突合并时优先保留本地设置与分类规则、退出/换号统一清理同步状态、WebDAV 同步消除重复全量下载；服务端写入前启用 `BEGIN IMMEDIATE` 避免双端并发报错。
